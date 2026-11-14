@@ -57,9 +57,9 @@ TECHNIQUES = [
         "variant_argv": [["ss", "-tunap"], ["netstat", "-tan"]],
     },
     {
-        "id": "T1046", "name": "Network Service Discovery", "tactic": "Discovery",
-        "command": "nmap -sT -p 22,80,443,8080 127.0.0.1",
-        "description": "TCP connect scan of a few ports on this host (no root needed, loopback only).",
+        "id": "T1046", "name": "Network Service Discovery", "tactic": "Discovery", "scope": "network",
+        "command": "nmap -sT -p 22,80,443,8080 {target}",
+        "description": "TCP connect scan of a few ports on the target (no root needed).",
         "telemetry": "auditd execve: nmap",
         "detection": "Wazuh 100210 (level 8)",
         "expected_result": "success",
@@ -143,8 +143,8 @@ TECHNIQUES = [
     {
         "id": "T1110.001", "name": "Brute Force: Password Guessing", "tactic": "Credential Access",
         "command": ("ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no "
-                    "-o UserKnownHostsFile=/dev/null invalid_user@127.0.0.1 true"),
-        "description": "Login attempt with a non-existent user against the local SSH server.",
+                    "-o UserKnownHostsFile=/dev/null invalid_user@{target} true"),
+        "description": "Login attempt with a non-existent user against the target's SSH server.", "scope": "network",
         "telemetry": "sshd 'Invalid user' line in /var/log/auth.log (needs the localhost SSH server)",
         "detection": "Wazuh built-in 5710 (level 5); 5712 brute force after 8 attempts in 120s",
         "expected_result": "denied",
@@ -284,6 +284,9 @@ TECHNIQUES = [
         "variant_argv": [["chmod", "4755", "/tmp/x"], ["chmod", "g+s", "/tmp/d"]],
     },
 ]
+
+for _t in TECHNIQUES:
+    _t.setdefault("scope", "host")        # "host" = runs on the machine; "network" = runs against a target IP
 
 CATALOG = {t["id"]: t for t in TECHNIQUES}
 

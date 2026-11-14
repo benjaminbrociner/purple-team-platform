@@ -27,3 +27,7 @@ __pycache__/
 
 # --- Editors -----------------------------------------------------------------
 .vscode/settings.json
+
+offensive/targets.yaml
+offensive/*.tmp
+*.lab_key

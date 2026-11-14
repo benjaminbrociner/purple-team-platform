@@ -2,8 +2,10 @@
 
     GET  /api/techniques                 technique catalog (with expected telemetry/detection)
     GET  /api/preflight                  is everything in place for the attacks to be detectable?
-    POST /api/execute {technique_id}     run one technique on this host
+    POST /api/execute {technique_id, target}   run a technique locally, against a target IP, or on a VM over SSH
     GET  /api/detection?technique_id=&since=   did a sensor alert for it arrive after `since`?
+    GET  /api/targets                    saved attack targets (localhost + your VMs)
+    POST /api/targets/add|delete|test    manage targets / test SSH connectivity
 """
 
 import asyncio
@@ -18,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from aiohttp import web
 
 from common.web import BIND_HOST, cors_and_json_guard
+from offensive import targets as targets_mod
 from offensive.command_generator import CATALOG, OffensiveCommandGenerator, TECHNIQUES
 
 EXECUTION_LOG = "data/offensive/execution_log.json"
@@ -25,7 +28,7 @@ DB_PATH = "data/defensive/platform.db"
 COMMAND_TIMEOUT = 60
 DETECTION_SOURCES = ("Wazuh", "Wazuh EDR", "Suricata")
 
-running = set()   # techniques currently executing (no double launches)
+running = set()   # (technique_id, target) pairs currently executing (no double launches)
 
 
 # ------------------------------------------------------------------ helpers
@@ -58,18 +61,32 @@ def db_rows(query: str, params=()):
         return conn.execute(query, params).fetchall()
 
 
-def classify(technique: dict, returncode: int, output: str):
+SSH_ERRORS = {
+    "permission denied": "SSH rejected the login. Check the target's user and key/password.",
+    "connection refused": "Nothing is listening on the target's SSH port.",
+    "connection timed out": "Couldn't reach the target (firewall or wrong IP?).",
+    "no route to host": "The target IP isn't reachable from this host.",
+    "could not resolve": "The target hostname didn't resolve.",
+    "host key verification failed": "The target's SSH host key changed; remove its line from ~/.ssh/known_hosts.",
+}
+
+
+def classify(technique: dict, returncode: int, output: str, remote: bool = False):
     """-> (outcome, hint). Outcomes: executed, denied_expected, prerequisite_missing, failed."""
     text = output.lower()
+    if remote:
+        for needle, msg in SSH_ERRORS.items():
+            if needle in text:
+                return "prerequisite_missing", f"SSH to the target failed: {msg}"
     if technique["id"].startswith("T1110") and ("connection refused" in text or "timed out" in text):
-        return "prerequisite_missing", ("No SSH server on 127.0.0.1:22, so there is nothing to log the attempt. "
-                                        "Run: sudo bash scripts/setup_host_telemetry.sh --with-sshd")
+        return "prerequisite_missing", ("No SSH server on the target, so there's nothing to log the attempt. "
+                                        "On this host: sudo bash scripts/setup_host_telemetry.sh --with-sshd")
     if returncode == 0:
         return "executed", None
     if technique.get("expected_result") == "denied":
         return "denied_expected", technique.get("denied_reason")
     if returncode == 127 or "not found" in text:
-        return "prerequisite_missing", "A required program is missing on this host."
+        return "prerequisite_missing", "A required program is missing on the target."
     return "failed", None
 
 
@@ -140,44 +157,83 @@ async def preflight(request):
     return web.json_response({"checks": checks, "ready": ready})
 
 
+async def _run(argv_or_cmd, shell: bool, timeout: int = COMMAND_TIMEOUT):
+    if shell:
+        proc = await asyncio.create_subprocess_shell(argv_or_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    else:
+        proc = await asyncio.create_subprocess_exec(*argv_or_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        return stdout, stderr, proc.returncode
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return b"", f"Timed out after {timeout}s".encode(), -1
+
+
+def plan_execution(technique: dict, command: str, target: dict):
+    """Returns (argv_or_cmd, shell, remote, where) for this technique against this target.
+
+    - network techniques always run FROM this host against the target IP;
+    - host techniques run locally (local target) or ON the target over SSH (ssh target).
+    """
+    host = target["host"]
+    if technique.get("scope") == "network":
+        return command.replace("{target}", host), True, False, f"this host → {host}"
+    if target["mode"] == "ssh":
+        return targets_mod.ssh_argv(target, command), False, True, f"{target['name']} ({host}) via SSH"
+    return command, True, False, "this host"
+
+
 async def execute_attack(request):
     data = await request.json()
     technique_id = data.get("technique_id")
+    target_name = data.get("target") or "localhost"
 
     try:
         plan = await OffensiveCommandGenerator().generate_command(technique_id)
     except KeyError:
         return web.json_response({"success": False, "technique_id": technique_id, "command": "",
                                   "outcome": "failed", "reason": f"Unknown technique {technique_id!r}"}, status=400)
-    if technique_id in running:
+    try:
+        target = targets_mod.get_target(target_name)
+    except targets_mod.TargetError as e:
         return web.json_response({"success": False, "technique_id": technique_id, "command": plan["command"],
-                                  "outcome": "busy", "reason": "This technique is already running."}, status=409)
+                                  "outcome": "failed", "reason": str(e)}, status=400)
 
-    running.add(technique_id)
+    technique = CATALOG[technique_id]
+    argv_or_cmd, shell, remote, where = plan_execution(technique, plan["command"], target)
+    if remote:
+        ok, why = targets_mod.ssh_available_for(target)
+        if not ok:
+            return web.json_response({"success": False, "technique_id": technique_id, "command": plan["command"],
+                                      "outcome": "prerequisite_missing", "reason": why, "ran_on": where}, status=400)
+
+    key = (technique_id, target["name"])
+    if key in running:
+        return web.json_response({"success": False, "technique_id": technique_id, "command": plan["command"],
+                                  "outcome": "busy", "reason": "This technique is already running on this target."}, status=409)
+
+    running.add(key)
     try:
         executed_at = datetime.now(timezone.utc).isoformat()
-        proc = await asyncio.create_subprocess_shell(
-            plan["command"], stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=COMMAND_TIMEOUT)
-            returncode = proc.returncode
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            stdout, stderr, returncode = b"", f"Timed out after {COMMAND_TIMEOUT}s".encode(), -1
+        stdout, stderr, returncode = await _run(argv_or_cmd, shell)
     finally:
-        running.discard(technique_id)
+        running.discard(key)
 
     out = stdout.decode(errors="replace").strip()
     err = stderr.decode(errors="replace").strip()
-    outcome, hint = classify(CATALOG[technique_id], returncode, out + "\n" + err)
+    outcome, hint = classify(technique, returncode, out + "\n" + err, remote=remote)
     reason = (out if returncode == 0 else err or out) or "Executed silently (no output)."
+    shown = plan["command"].replace("{target}", target["host"])
 
     receipt = {
         "execution_id": f"exec-{int(datetime.now().timestamp() * 1000)}",
         "technique_id": technique_id,
-        "command": plan["command"],
+        "command": shown,
+        "target": target["name"],
+        "target_host": target["host"],
+        "ran_on": where,
         "executed_at": executed_at,
         "exit_code": returncode,
         "outcome": outcome,
@@ -189,13 +245,56 @@ async def execute_attack(request):
 
     return web.json_response({
         "technique_id": technique_id,
-        "command": plan["command"],
+        "command": shown,
+        "ran_on": where,
+        "target": target["name"],
         "executed_at": executed_at,
         "success": returncode == 0,
         "outcome": outcome,
         "hint": hint,
         "reason": reason[:300],
     })
+
+
+# ------------------------------------------------------------------ targets
+
+async def list_targets_handler(request):
+    return web.json_response({"targets": targets_mod.list_targets(), "sshpass": bool(shutil.which("sshpass"))})
+
+
+async def add_target_handler(request):
+    try:
+        saved = targets_mod.add_target(await request.json())
+        return web.json_response({"status": "ok", "target": saved})
+    except targets_mod.TargetError as e:
+        return web.json_response({"status": "error", "message": str(e)}, status=400)
+
+
+async def delete_target_handler(request):
+    name = (await request.json()).get("name", "")
+    ok = targets_mod.remove_target(name)
+    return web.json_response({"status": "ok" if ok else "error",
+                              "message": "" if ok else f"No target {name!r}."}, status=200 if ok else 404)
+
+
+async def test_target_handler(request):
+    """Runs a harmless `id` over SSH to confirm the target is reachable and auth works."""
+    name = (await request.json()).get("name", "")
+    try:
+        target = targets_mod.get_target(name)
+    except targets_mod.TargetError as e:
+        return web.json_response({"ok": False, "detail": str(e)}, status=400)
+    if target["mode"] == "local":
+        return web.json_response({"ok": True, "detail": "Local target (this host); no SSH needed."})
+    ok_pass, why = targets_mod.ssh_available_for(target)
+    if not ok_pass:
+        return web.json_response({"ok": False, "detail": why})
+    stdout, stderr, rc = await _run(targets_mod.ssh_argv(target, "id; uname -a"), shell=False, timeout=20)
+    out = (stdout or stderr).decode(errors="replace").strip()
+    if rc == 0:
+        return web.json_response({"ok": True, "detail": f"Connected. Remote identity: {out[:150]}"})
+    _, hint = classify({"id": ""}, rc, out, remote=True)
+    return web.json_response({"ok": False, "detail": hint or out[:200] or "SSH failed."})
 
 
 async def detection(request):
@@ -238,6 +337,10 @@ app.router.add_get("/api/techniques", list_techniques)
 app.router.add_get("/api/preflight", preflight)
 app.router.add_get("/api/detection", detection)
 app.router.add_post("/api/execute", execute_attack)
+app.router.add_get("/api/targets", list_targets_handler)
+app.router.add_post("/api/targets/add", add_target_handler)
+app.router.add_post("/api/targets/delete", delete_target_handler)
+app.router.add_post("/api/targets/test", test_target_handler)
 
 if __name__ == "__main__":
     web.run_app(app, host=BIND_HOST, port=8081)

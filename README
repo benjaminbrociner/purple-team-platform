@@ -66,6 +66,20 @@ DETECTION CONTENT (all versioned in this folder)
   .venv/bin/python -m defensive.suppression   impact of the suppression list on stored alerts
 
 
+ATTACK TARGETS (Offensive HUD)
+------------------------------
+  The "Target" selector decides where an attack runs:
+    localhost (default)  host techniques run on this PC; network techniques hit 127.0.0.1
+    a VM you add (SSH)    host techniques run ON the VM over SSH (so the VM's own Wazuh agent
+                          catches them); network techniques (nmap, SSH brute force) run from
+                          this host against the VM's IP
+  Add a target with the + button (name, IP, SSH user/port, and a key path or password).
+  "Test" runs `id` over SSH to check reachability and auth. Targets are saved in
+  offensive/targets.yaml (gitignored; chmod 600 as it may hold a password - prefer a key).
+  For host techniques to be DETECTED on a VM, the VM needs auditd + a Wazuh agent enrolled to
+  your manager, with the same rules (rules/wazuh/local_rules.xml) loaded. Password auth needs
+  `sshpass` on this host (sudo apt install sshpass); key auth needs no extra packages.
+
 PURPLE TEAM LOOP
 ----------------
   1. Offensive HUD: check the Readiness panel (auditd, telemetry reaching Wazuh, SSH target,
