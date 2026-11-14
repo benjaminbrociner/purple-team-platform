@@ -447,6 +447,7 @@
                         ${Object.entries(TRIAGE_LABEL).map(([k, v]) => `<option value="${k}" ${k === a.triage_status ? 'selected' : ''}>${v}</option>`).join('')}
                     </select>
                     <button data-action="save" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-md">Save</button>
+                    <button data-action="report" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold rounded-md" title="Generate a SOC incident write-up for this alert">Incident report</button>
                     <span id="d-triage-meta" class="text-[11px] text-slate-400">${a.triage_updated_at ? `Last updated ${esc(fmtTime(a.triage_updated_at))}` : 'Not triaged yet'}</span>
                 </div>
                 <textarea id="d-notes" rows="4" placeholder="What did you check? What's the verdict and why? (e.g. process, parent, user, is this expected?)" class="w-full border border-slate-300 rounded-md p-2 text-sm">${esc(a.triage_notes || '')}</textarea>
@@ -466,6 +467,19 @@
     }
     function saveTriage() { sendTriage([drawerId], $('d-status').value, $('d-notes').value); drawerDirty = false; }
 
+    async function openReport(alertId) {
+        const w = window.open('', '_blank');
+        if (w) w.document.write('<title>Incident report</title><pre style="font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;padding:24px;max-width:860px;margin:auto">Generating…</pre>');
+        try {
+            const d = await (await fetch(`http://127.0.0.1:8082/api/report?key=${encodeURIComponent(alertId)}`)).json();
+            const md = d.markdown || d.error || 'No report.';
+            if (w) { w.document.body.firstChild.textContent = md; }
+            else { await navigator.clipboard.writeText(md); alert('Report copied to clipboard (popup was blocked).'); }
+        } catch (e) {
+            if (w) w.document.body.firstChild.textContent = 'Could not reach the validation API (:8082).';
+        }
+    }
+
     // ------------------------------------------------------------------ wiring
     // No inline onclick handlers: alert data (rule names, file paths, command lines) can be
     // attacker-controlled, so actions are dispatched from data attributes only.
@@ -479,6 +493,7 @@
         else if (act === 'bulk') bulkTriage(Number(el.dataset.gi), el.dataset.status);
         else if (act === 'save') saveTriage();
         else if (act === 'copy') navigator.clipboard.writeText(JSON.stringify(alerts.get(drawerId)?.payload, null, 2));
+        else if (act === 'report') openReport(drawerId);
     }
     $('alerts').addEventListener('click', onAction);
     ['input', 'change'].forEach(ev => $('drawer').addEventListener(ev, e => {

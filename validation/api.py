@@ -288,6 +288,18 @@ async def redraft(request):
     return web.json_response({"status": "started", "technique": tech})
 
 
+async def incident_report(request):
+    """Markdown incident write-up for an alert id or technique (SOC analyst artifact)."""
+    key = request.query.get("key", "")
+    if not key:
+        return web.json_response({"error": "key required"}, status=400)
+    try:
+        from validation.incident_report import build
+        return web.json_response({"markdown": build(key)})
+    except Exception as e:
+        return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
+
+
 async def preflight(request):
     return web.Response()  # headers added by cors_and_json_guard
 
@@ -301,6 +313,7 @@ app.router.add_post('/api/adopt', adopt_rule)
 app.router.add_post('/api/unadopt', remove_rule)
 app.router.add_post('/api/decision', set_decision)
 app.router.add_post('/api/redraft', redraft)
+app.router.add_get('/api/report', incident_report)
 
 if __name__ == '__main__':
     web.run_app(app, host=BIND_HOST, port=8082)

@@ -64,6 +64,20 @@
     <group>config_changed,</group>
   </rule>
 
+  <!-- FP: benign AppArmor denials on Ubuntu 26.04 (not security-relevant on this host):
+       uutils coreutils reading its locale file (who/wsdd), dig reading a /proc net tunable,
+       and unprivileged user-namespace denials (browser/container sandboxing). -->
+  <rule id="100295" level="0">
+    <if_sid>80730</if_sid>
+    <match type="pcre2">(/usr/share/coreutils/locales/|/proc/sys/net/ipv4/ip_local_port_range|unprivileged_userns)</match>
+    <description>Benign AppArmor/AVC denial (locale / proc tunable / userns); tuned to level 0.</description>
+  </rule>
+  <rule id="100296" level="0">
+    <if_sid>52002</if_sid>
+    <match type="pcre2">(/usr/share/coreutils/locales/|/proc/sys/net/ipv4/ip_local_port_range|unprivileged_userns)</match>
+    <description>Benign AppArmor denial via syslog (locale / proc tunable / userns); tuned to level 0.</description>
+  </rule>
+
 </group>
 
 <group name="local,purple_lab,linux_host,">
