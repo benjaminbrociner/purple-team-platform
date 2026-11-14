@@ -11,7 +11,7 @@ All services listen on 127.0.0.1 only.
 DASHBOARDS
 ----------
   SOC dashboard (live alerts + AI triage)   http://127.0.0.1:8080/dashboard.html
-  Offensive HUD (kill-chain board, 21 techniques)  http://127.0.0.1:8080/offensive.html
+  Offensive HUD (kill-chain board, 38 techniques)  http://127.0.0.1:8080/offensive.html
   Validation HUD (detection gaps + rules)   http://127.0.0.1:8080/validation.html
   ATT&CK coverage map (whole matrix)       http://127.0.0.1:8080/attack-map.html
   Wazuh dashboard (SIEM)                    https://127.0.0.1   (self-signed cert)

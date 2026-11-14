@@ -179,8 +179,12 @@ def audit_execve_event(argv, exe=None, uid=1000, auid=4294967295, cwd="/home/ana
     """
     _seq[0] += 1
     ts, n = f"{int(time.time())}.000", _seq[0]
-    exe = exe or f"/usr/bin/{argv[0].split('/')[-1]}"
-    comm = exe.split("/")[-1][:15]
+    # On Ubuntu 26.04 some GNU tools are kept beside uutils under a gnu-prefixed name;
+    # the auditd exe reflects that (cp -> /usr/bin/gnucp), which rules must account for.
+    GNU_ALIAS = {"cp": "gnucp", "mv": "gnumv", "rm": "gnurm"}
+    base = argv[0].split("/")[-1]
+    exe = exe or f"/usr/bin/{GNU_ALIAS.get(base, base)}"
+    comm = base[:15]
 
     def enc(a):
         return a.encode().hex().upper() if (" " in a or '"' in a) else f'"{a}"'

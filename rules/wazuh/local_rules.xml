@@ -182,7 +182,7 @@
 
   <rule id="100261" level="10">
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(rm|shred|truncate|unlink)$</field>
+    <field name="audit.exe" type="pcre2">/(gnurm|rm|shred|truncate|unlink)$</field>
     <match type="pcre2">a\d+="[^"]*\.(bash|zsh|python|mysql|psql)_history"</match>
     <description>Shell history deleted with $(audit.exe) by uid $(audit.uid)</description>
     <mitre><id>T1070.003</id></mitre>
@@ -190,7 +190,7 @@
 
   <rule id="100262" level="10">
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(rm|shred|truncate|unlink)$</field>
+    <field name="audit.exe" type="pcre2">/(gnurm|rm|shred|truncate|unlink)$</field>
     <match type="pcre2">a\d+="/var/log/</match>
     <description>System log file deleted/truncated with $(audit.exe) by uid $(audit.uid)</description>
     <mitre><id>T1070.002</id></mitre>
@@ -201,8 +201,8 @@
   <rule id="100270" level="8">
     <if_sid>80792</if_sid>
     <field name="audit.exe" type="pcre2">/(wget|curl)$</field>
-    <match type="pcre2">a\d+="(-O|-o|--output-document=|--output=)?(/tmp|/dev/shm|/var/tmp)/</match>
-    <description>File downloaded to a temp directory with $(audit.exe) by uid $(audit.uid)</description>
+    <match type="pcre2">a\d+="(-O|-o|--output-document|--output)"</match>
+    <description>Ingress tool transfer: file downloaded with $(audit.exe) by uid $(audit.uid)</description>
     <mitre><id>T1105</id></mitre>
   </rule>
 
@@ -286,6 +286,12 @@
     <mitre><id>T1518.001</id></mitre>
     <group>purple_discovery,</group>
   </rule>
+  <!-- Tune out lightweight status polls (monitoring, incl. this platform's own readiness check). -->
+  <rule id="100289" level="0">
+    <if_sid>100288</if_sid>
+    <field name="audit.execve.a1" type="pcre2">^is-(active|enabled|failed|system-running)$</field>
+    <description>Security service status poll (benign monitoring); tuned to level 0.</description>
+  </rule>
 
   <!-- ===================== Persistence (more) ===================== -->
 
@@ -330,6 +336,156 @@
     <match type="pcre2">a\d+="(-[a-zA-Z]*[dtr][a-zA-Z]*|--date=?|--time=?|--reference=?)"</match>
     <description>Stealth: file timestamp modification (timestomp) with touch by uid $(audit.uid)</description>
     <mitre><id>T1070.006</id></mitre>
+  </rule>
+
+
+  <!-- ===================== Expanded coverage (2026-11-14): more tactics ===================== -->
+
+  <!-- Execution: T1059.004 shell interpreter running a script from a temp dir -->
+  <rule id="100600" level="6">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(bash|dash|sh|zsh|ksh)$</field>
+    <match type="pcre2">a\d+="(/tmp|/dev/shm|/var/tmp)/[^"]+"</match>
+    <description>Execution: shell script run from a temp directory by uid $(audit.uid)</description>
+    <mitre><id>T1059.004</id></mitre>
+  </rule>
+
+  <!-- Persistence: T1546.004 writing a shell startup file -->
+  <rule id="100601" level="8">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(tee|gnucp|cp|gnumv|mv|sed|ln|dd)$</field>
+    <match type="pcre2">a\d+="[^"]*/\.(bashrc|bash_profile|profile|zshrc|bash_login|bash_logout)"</match>
+    <description>Persistence: writing to a shell startup file by uid $(audit.uid)</description>
+    <mitre><id>T1546.004</id></mitre>
+  </rule>
+
+  <!-- Privilege escalation: T1574.006 dynamic linker hijack via /etc/ld.so.preload -->
+  <rule id="100602" level="9">
+    <if_sid>80792</if_sid>
+    <match type="pcre2">a\d+="/etc/ld\.so\.preload"</match>
+    <description>Privilege escalation: process touching /etc/ld.so.preload by uid $(audit.uid)</description>
+    <mitre><id>T1574.006</id></mitre>
+  </rule>
+
+  <!-- Credential access: T1552.004 searching for / reading private keys -->
+  <rule id="100603" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(cat|less|more|head|tail|gnucp|cp|scp|find|grep)$</field>
+    <match type="pcre2">a\d+="[^"]*(id_rsa|id_ed25519|id_dsa|id_ecdsa|\.pem|\.ssh/id)[^"]*"</match>
+    <description>Credential access: searching for or reading private keys by uid $(audit.uid)</description>
+    <mitre><id>T1552.004</id></mitre>
+  </rule>
+
+  <!-- Collection: T1005 copying system files into a temp/staging dir -->
+  <rule id="100604" level="6">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(gnucp|cp|rsync|install|scp)$</field>
+    <match type="pcre2">a\d+="/(etc|root)/[^"]*"</match>
+    <description>Collection: copying system files from /etc or /root with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1005</id></mitre>
+  </rule>
+
+  <!-- Collection: T1074.001 staging data in a hidden temp directory -->
+  <rule id="100605" level="6">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(gnucp|cp|gnumv|mv|tar|rsync|zip)$</field>
+    <match type="pcre2">a\d+="[^"]*(/tmp|/var/tmp|/dev/shm)/\.[^"]*"</match>
+    <description>Collection: data staged in a hidden temp directory by uid $(audit.uid)</description>
+    <mitre><id>T1074.001</id></mitre>
+  </rule>
+
+  <!-- C2: T1071.001 HTTP request to a C2-style path -->
+  <rule id="100606" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(curl|wget)$</field>
+    <match type="pcre2">a\d+="[^"]*/(beacon|gate|gate\.php|c2|poll|checkin)[^"]*"</match>
+    <description>Command and control: HTTP request to a C2-style path with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1071.001</id></mitre>
+  </rule>
+
+  <!-- C2: T1132.001 base64/xxd encoding a sensitive file -->
+  <rule id="100607" level="6">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(base64|xxd|base32|od)$</field>
+    <match type="pcre2">a\d+="/etc/(passwd|shadow|gshadow)"</match>
+    <description>Command and control: encoding $(audit.execve.a1) for exfiltration by uid $(audit.uid)</description>
+    <mitre><id>T1132.001</id></mitre>
+  </rule>
+
+  <!-- Reconnaissance: T1590.002 DNS reconnaissance (parent for DNS-exfil below) -->
+  <rule id="100614" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(dig|host|nslookup|whois|dnsrecon)$</field>
+    <description>Reconnaissance: DNS/whois lookup with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1590.002</id></mitre>
+  </rule>
+
+  <!-- Exfiltration: T1048.003 DNS exfiltration (abnormally long encoded label) -->
+  <rule id="100608" level="8">
+    <if_sid>100614</if_sid>
+    <match type="pcre2">a\d+="[A-Za-z0-9+/=_-]{25,}\.[^"]+"</match>
+    <description>Exfiltration: DNS lookup with a long encoded label (possible DNS tunnelling) by uid $(audit.uid)</description>
+    <mitre><id>T1048.003</id></mitre>
+  </rule>
+
+  <!-- Exfiltration: T1567.002 curl/wget uploading a file -->
+  <rule id="100609" level="8">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(curl|wget)$</field>
+    <match type="pcre2">a\d+="(-T|--upload-file|-F|--form)"</match>
+    <description>Exfiltration: file upload with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1567.002</id></mitre>
+  </rule>
+
+  <!-- Exfiltration: T1041 curl POSTing a file body over the C2 channel -->
+  <rule id="100610" level="8">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(curl|wget)$</field>
+    <match type="pcre2">a\d+="(@|--post-file=)/[^"]+"</match>
+    <description>Exfiltration: posting a file body over HTTP with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1041</id></mitre>
+  </rule>
+
+  <!-- Impact: T1486 data encrypted for impact (ransomware) -->
+  <rule id="100611" level="12">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(openssl|gpg|gpg2|7z|7za)$</field>
+    <match type="pcre2">a\d+="(enc|-c|--symmetric|a)"</match>
+    <description>Impact: encrypting files (possible ransomware) with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1486</id></mitre>
+  </rule>
+
+  <!-- Impact: T1485 data destruction by overwriting a file -->
+  <rule id="100612" level="10">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/dd$</field>
+    <field name="audit.execve.a1" type="pcre2">^if=/dev/(zero|urandom|random)$</field>
+    <description>Impact: overwriting a file with dd from /dev/$(audit.execve.a1) by uid $(audit.uid)</description>
+    <mitre><id>T1485</id></mitre>
+  </rule>
+
+  <!-- Impact: T1489 stopping/disabling a security service -->
+  <rule id="100613" level="10">
+    <if_sid>100288</if_sid>
+    <match type="pcre2">a\d+="(stop|disable|mask|kill)"</match>
+    <description>Impact: stopping/disabling a security service by uid $(audit.uid)</description>
+    <mitre><id>T1489</id></mitre>
+  </rule>
+
+  <!-- Reconnaissance: T1595.001 nmap host-discovery sweep (refines the nmap rule 100210) -->
+  <rule id="100615" level="5">
+    <if_sid>100210</if_sid>
+    <match type="pcre2">a\d+="-sn"</match>
+    <description>Reconnaissance: nmap host-discovery sweep by uid $(audit.uid)</description>
+    <mitre><id>T1595.001</id></mitre>
+  </rule>
+
+  <!-- Reconnaissance: T1595.002 nmap NSE script / vuln scan (refines rule 100210) -->
+  <rule id="100616" level="6">
+    <if_sid>100210</if_sid>
+    <match type="pcre2">a\d+="(--script|-sV|-sC|--version-intensity)"</match>
+    <description>Reconnaissance: nmap script/version scan by uid $(audit.uid)</description>
+    <mitre><id>T1595.002</id></mitre>
   </rule>
 
 </group>
