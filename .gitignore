@@ -1,0 +1,29 @@
+# --- Secrets: never commit ---------------------------------------------------
+# wazuh-docker/ is its own git repository (a clone of wazuh/wazuh-docker) and its
+# docker-compose.yml + WAZUH_CREDENTIALS.txt contain the Wazuh passwords.
+wazuh-docker/
+WAZUH_CREDENTIALS.txt
+.env
+
+# --- Runtime data (alerts, run logs, reports, tail offsets) ------------------
+data/*
+!data/.gitkeep
+logs/
+*.log
+
+# --- Generated / local-only --------------------------------------------------
+_archive/
+rules/drafts/
+rules/wazuh/*.deployed-backup
+.gap_decisions.*.tmp
+*.tmp
+
+# --- Python ------------------------------------------------------------------
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# --- Editors -----------------------------------------------------------------
+.vscode/settings.json

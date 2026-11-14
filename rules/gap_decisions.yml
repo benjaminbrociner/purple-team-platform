@@ -1,0 +1,9 @@
+# Techniques you chose to keep UNDETECTED (accepted gaps), managed from the Validation HUD.
+# Each one must keep showing as MISSED: the validation self-check fails if one gets detected.
+# Remove an entry (or click "Decide again" on the HUD) to get a rule proposal again.
+decisions:
+  T1049:
+    decided_at: 2026-11-14 11:57 UTC
+    decision: keep_undetected
+    reason: 'Negative control: admins and scripts run ss/netstat constantly, so a rule would only add
+      noise. Kept undetected so the validation self-check always has a known gap to report.'

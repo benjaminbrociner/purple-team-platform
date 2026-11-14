@@ -1,0 +1,306 @@
+import asyncio
+import os
+import json
+import shutil
+from datetime import datetime, timezone
+import aiohttp
+from aiohttp import web
+from common.config import AI_MODEL, AI_BASE_URL
+from common.web import BIND_HOST, cors_and_json_guard
+
+REPORT_PATH = "data/validation/gap_report.json"
+RULES_DIR = "rules/drafts"
+HISTORY_PATH = "data/validation/history.jsonl"
+RULE_EXTENSIONS = (".yml", ".xml", ".txt")
+
+analysis_process = None
+analysis_log = None
+analysis_starting = False   # set before the first await so a double-click can't start two runners
+
+# State of the current/last rule deployment (adopt or remove), shown live on the HUD.
+deploy_state = {"running": False, "action": None, "technique": None, "log": [], "ok": None, "finished_at": None}
+
+
+async def get_dashboard_data(request):
+    report = {"total_emulations": 0, "detected_count": 0, "gap_count": 0, "results": [], "ai_errors": []}
+    if os.path.exists(REPORT_PATH):
+        try:
+            with open(REPORT_PATH, "r") as f:
+                report = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    rules = []
+    if os.path.exists(RULES_DIR):
+        for filename in sorted(os.listdir(RULES_DIR)):
+            if filename.endswith(RULE_EXTENSIONS):
+                try:
+                    with open(os.path.join(RULES_DIR, filename), "r") as f:
+                        rules.append({"filename": filename, "content": f.read()})
+                except OSError:
+                    pass
+
+    history = []
+    if os.path.exists(HISTORY_PATH):
+        with open(HISTORY_PATH) as f:
+            for line in f.readlines()[-30:]:
+                try:
+                    history.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+
+    from validation.wazuh_deploy import adopted_techniques
+    from validation.decisions import load as load_decisions
+    is_running = analysis_starting or (analysis_process is not None and analysis_process.returncode is None)
+    return web.json_response({"report": report, "rules": rules, "history": history, "is_analyzing": is_running,
+                              "adopted": adopted_techniques(), "deploy": deploy_state,
+                              "decisions": load_decisions()})
+
+
+async def start_analysis(extra_args=(), extra_env=None):
+    global analysis_process, analysis_log, analysis_starting
+    analysis_starting = True
+    try:
+        await _spawn_analysis(extra_args, extra_env)
+    finally:
+        analysis_starting = False
+
+
+async def _spawn_analysis(extra_args, extra_env):
+    global analysis_process, analysis_log
+    cwd = os.path.abspath(".")
+    python_bin = os.path.join(cwd, ".venv", "bin", "python")
+    if not os.path.exists(python_bin):
+        python_bin = "python3"
+    env = os.environ.copy()
+    env["PYTHONPATH"] = cwd
+    env.update(extra_env or {})
+    os.makedirs("data/validation", exist_ok=True)
+    if analysis_log:
+        analysis_log.close()
+    analysis_log = open("data/validation/runner_debug.log", "w")
+    analysis_process = await asyncio.create_subprocess_exec(
+        python_bin, "-m", "validation.runner", *extra_args,
+        stdout=analysis_log, stderr=asyncio.subprocess.STDOUT, cwd=cwd, env=env,
+    )
+
+
+async def trigger_run(request):
+    busy = _busy_response()
+    if busy:
+        return busy
+    try:
+        await start_analysis()
+        return web.json_response({"status": "started"})
+    except Exception as e:
+        return web.json_response({"status": "error", "message": str(e)}, status=500)
+
+
+async def reset_data(request):
+    """Clears the execution log, the gap report and drafted rules.
+
+    Keeps the alert DB and the run history (the coverage trend)."""
+    busy = _busy_response()
+    if busy:
+        return busy
+    try:
+        for path in ("data/offensive/execution_log.json", REPORT_PATH):
+            if os.path.exists(path):
+                open(path, "w").close()
+        if os.path.exists(RULES_DIR):
+            for name in os.listdir(RULES_DIR):
+                fp = os.path.join(RULES_DIR, name)
+                if os.path.isfile(fp):
+                    os.remove(fp)
+        return web.json_response({"status": "success"})
+    except Exception as e:
+        return web.json_response({"status": "error", "message": str(e)}, status=500)
+
+
+async def analyze_rule(request):
+    data = await request.json()
+    prompt = (
+        "You are a Senior Detection Engineer.\n"
+        f"Review the following detection rule:\n{data.get('rule_content', '')}\n\n"
+        "Identify potential drawbacks, false positive risks, or performance impacts of deploying this rule "
+        "in a production SIEM. Keep it to one short, concise paragraph."
+    )
+    payload = {"model": AI_MODEL, "messages": [{"role": "user", "content": prompt}],
+               "temperature": 0.2, "max_tokens": 256}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
+            async with session.post(f"{AI_BASE_URL}/chat/completions", json=payload) as resp:
+                result = await resp.json(content_type=None)
+                return web.json_response({"analysis": result["choices"][0]["message"]["content"].strip()})
+    except Exception as e:
+        return web.json_response({"analysis": f"AI engine offline or failed: {type(e).__name__}: {e}"})
+
+
+app = web.Application(middlewares=[cors_and_json_guard])
+# ------------------------------------------------------------------ rule adoption
+
+def _draft_technique(filename: str):
+    from validation.runner import catalog
+    cat = catalog()
+    key = filename[: -len("_auto_wazuh.xml")]
+    tech = next((t for t in cat if t.replace(".", "_").lower() == key), None)
+    return tech, cat.get(tech, {})
+
+
+def _run_deploy(action: str, technique: str, fn):
+    """Runs a blocking deploy function in a thread and records its log."""
+    deploy_state.update(running=True, action=action, technique=technique, log=[], ok=None, finished_at=None)
+    log = deploy_state["log"].append
+
+    async def runner():
+        try:
+            deploy_state["ok"] = await asyncio.to_thread(fn, log)
+        except Exception as e:
+            log(f"Error: {type(e).__name__}: {e}")
+            deploy_state["ok"] = False
+        finally:
+            deploy_state["running"] = False
+            deploy_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+    asyncio.get_running_loop().create_task(runner())
+
+
+def _busy_response():
+    if deploy_state["running"]:
+        return web.json_response({"status": "busy", "message": "Another deployment is running."}, status=409)
+    if analysis_starting or (analysis_process is not None and analysis_process.returncode is None):
+        return web.json_response({"status": "busy", "message": "Wait for the gap analysis to finish."}, status=409)
+    return None
+
+
+async def adopt_rule(request):
+    busy = _busy_response()
+    if busy:
+        return busy
+    filename = os.path.basename(str((await request.json()).get("filename", "")))
+    path = os.path.join(RULES_DIR, filename)
+    if not filename.endswith("_auto_wazuh.xml") or not os.path.isfile(path):
+        return web.json_response({"status": "error", "message": "Unknown Wazuh draft."}, status=400)
+    tech, info = _draft_technique(filename)
+    if not tech:
+        return web.json_response({"status": "error", "message": "Draft doesn't belong to a catalog technique."}, status=400)
+
+    def work(log):
+        from common.wazuh_api import WazuhAPI
+        from validation.runner import test_wazuh_draft
+        from validation.wazuh_deploy import adopt
+        api = WazuhAPI()
+        with open(path) as f:
+            xml = f.read()
+        log(f"Re-testing {filename} in Wazuh before deploying...")
+        t = test_wazuh_draft(api, tech, xml, info.get("sample_argv"), info.get("variant_argv"))
+        log(f"Test result: {t['status']} - {t.get('detail', '')}")
+        if t["status"] != "fires":
+            log("Not deployed: only drafts that fire on the technique and its variants, "
+                "with no false positives, can be deployed. Fix the draft by hand instead.")
+            return False
+        note = f"tested: {len(t['fired_on'])} sample(s), {len(info.get('variant_argv') or [])} variant(s), 0 FPs"
+        from validation import decisions
+        previous = decisions.load().get(tech)
+        if previous:
+            decisions.clear(tech)
+            log(f"{tech} was kept undetected; you chose to add the rule, so that decision is cleared.")
+        ok = False
+        try:
+            ok = adopt(api, tech, xml, note, log=log)
+        finally:
+            if not ok and previous:
+                decisions.put(tech, previous)   # same reason and date as before
+                log(f"Restored your 'keep undetected' decision for {tech}.")
+        if not ok:
+            return False
+        # The rule is live now. Archive the draft files (best effort) and keep the Sigma version.
+        try:
+            os.makedirs(os.path.join(RULES_DIR, "adopted"), exist_ok=True)
+            base = filename[: -len("_wazuh.xml")]
+            for name in os.listdir(RULES_DIR):
+                if name.startswith(base) and os.path.isfile(os.path.join(RULES_DIR, name)):
+                    if name.endswith(".yml"):
+                        os.makedirs("rules/sigma", exist_ok=True)
+                        shutil.copy(os.path.join(RULES_DIR, name), os.path.join("rules/sigma", f"{tech.lower().replace('.', '_')}.yml"))
+                    os.replace(os.path.join(RULES_DIR, name), os.path.join(RULES_DIR, "adopted", name))
+        except OSError as e:
+            log(f"(Rule deployed; could not archive the draft files: {e})")
+        log(f"Done. Re-run {tech} from the Offensive HUD to see the new rule fire.")
+        return True
+
+    _run_deploy("adopt", tech, work)
+    return web.json_response({"status": "started", "technique": tech})
+
+
+async def remove_rule(request):
+    busy = _busy_response()
+    if busy:
+        return busy
+    tech = str((await request.json()).get("technique", ""))
+    from validation.wazuh_deploy import adopted_techniques
+    if tech not in adopted_techniques():
+        return web.json_response({"status": "error", "message": f"No adopted rule for {tech}."}, status=400)
+
+    def work(log):
+        from common.wazuh_api import WazuhAPI
+        from validation.wazuh_deploy import remove_adopted
+        return remove_adopted(WazuhAPI(), tech, log=log)
+
+    _run_deploy("remove", tech, work)
+    return web.json_response({"status": "started", "technique": tech})
+
+
+async def set_decision(request):
+    """{"technique": "T1049", "decision": "keep_undetected" | "decide_again", "reason": "..."}"""
+    from validation import decisions
+    from validation.runner import catalog
+    body = await request.json()
+    tech, decision = str(body.get("technique", "")), body.get("decision")
+    if tech not in catalog():
+        return web.json_response({"status": "error", "message": f"Unknown technique {tech!r}."}, status=400)
+    if decision == "keep_undetected":
+        from validation.wazuh_deploy import adopted_techniques
+        if tech in adopted_techniques():
+            return web.json_response({"status": "error", "message": f"{tech} has a deployed rule; remove it first."}, status=400)
+        entry = decisions.keep_undetected(tech, str(body.get("reason", "")))
+        return web.json_response({"status": "ok", "technique": tech, "decision": entry})
+    if decision == "decide_again":
+        decisions.clear(tech)
+        return web.json_response({"status": "ok", "technique": tech, "decision": None})
+    return web.json_response({"status": "error", "message": "decision must be keep_undetected or decide_again"}, status=400)
+
+
+async def redraft(request):
+    """Discards a technique's proposed rule and asks the AI for a new one (higher temperature)."""
+    busy = _busy_response()
+    if busy:
+        return busy
+    from validation.runner import catalog, draft_base
+    tech = str((await request.json()).get("technique", ""))
+    if tech not in catalog():
+        return web.json_response({"status": "error", "message": f"Unknown technique {tech!r}."}, status=400)
+    base = os.path.basename(draft_base(tech))
+    for name in os.listdir(RULES_DIR):
+        if (name.startswith(base + ".") or name.startswith(base + "_")) and os.path.isfile(os.path.join(RULES_DIR, name)):
+            os.remove(os.path.join(RULES_DIR, name))
+    await start_analysis(("--only", tech), {"RULE_TEMPERATURE": "0.7"})
+    return web.json_response({"status": "started", "technique": tech})
+
+
+async def preflight(request):
+    return web.Response()  # headers added by cors_and_json_guard
+
+
+app.router.add_route('OPTIONS', '/{tail:.*}', preflight)
+app.router.add_get('/api/data', get_dashboard_data)
+app.router.add_post('/api/run', trigger_run)
+app.router.add_post('/api/reset', reset_data)
+app.router.add_post('/api/analyze', analyze_rule)
+app.router.add_post('/api/adopt', adopt_rule)
+app.router.add_post('/api/unadopt', remove_rule)
+app.router.add_post('/api/decision', set_decision)
+app.router.add_post('/api/redraft', redraft)
+
+if __name__ == '__main__':
+    web.run_app(app, host=BIND_HOST, port=8082)

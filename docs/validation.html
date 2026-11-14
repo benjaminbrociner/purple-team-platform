@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Validation & Metrics HUD</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style> pre { white-space: pre-wrap; word-break: break-word; } </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans p-5 h-screen flex flex-col overflow-hidden">
+    <header class="mb-3 border-b border-slate-200 bg-white p-4 rounded-xl shadow-sm flex justify-between items-center shrink-0">
+        <div>
+            <h1 class="text-2xl font-black tracking-tight text-orange-600">Validation &amp; Remediation HUD</h1>
+            <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider mt-0.5">Detection coverage, gaps and tested rule drafts</p>
+        </div>
+        <div class="flex items-center gap-3">
+            <a href="attack-map.html" class="text-xs font-semibold text-slate-600 hover:text-orange-600 hover:underline">ATT&CK Map</a>
+            <span id="api-status" class="text-xs font-mono text-slate-400 bg-slate-50 px-2.5 py-1 rounded border border-slate-200">Connecting...</span>
+            <button id="btn-reset" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-300">Clear Data</button>
+            <button id="btn-run" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-orange-600 text-white hover:bg-orange-700 flex items-center gap-2">
+                <svg id="run-spinner" class="w-3.5 h-3.5 hidden animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                <span id="run-text">Run Gap Analysis</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- Scorecard -->
+    <section class="grid grid-cols-6 gap-3 mb-3 shrink-0">
+        <div id="selfcheck" class="rounded-xl border p-3 shadow-sm bg-white border-slate-200" title="Techniques you keep undetected must still show as MISSED: proof that gap reporting works">
+            <div class="text-[11px] font-bold uppercase text-slate-500">Validation self-check</div>
+            <div id="sc-status" class="text-2xl font-black text-slate-400">–</div>
+            <div id="sc-detail" class="text-[11px] text-slate-500 leading-snug"></div>
+        </div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Coverage (latest runs)</div><div class="text-3xl font-black text-emerald-600"><span id="cov-pct">–</span></div><div id="cov-n" class="text-[11px] text-slate-400"></div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Missed</div><div id="gap-count" class="text-3xl font-black text-orange-600">–</div><div class="text-[11px] text-slate-400">latest run not detected</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Mean time to detect</div><div id="mttd" class="text-3xl font-black text-slate-800">–</div><div class="text-[11px] text-slate-400">attack start → first alert</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Last analysis</div><div id="last-run" class="text-lg font-black text-slate-800 mt-1">never</div><div id="window" class="text-[11px] text-slate-400"></div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500 mb-1">Coverage trend</div><div id="trend" class="flex items-end gap-0.5 h-12"></div><div id="trend-n" class="text-[11px] text-slate-400"></div></div>
+    </section>
+
+    <div class="grid grid-cols-5 gap-3 flex-1 min-h-0">
+        <!-- ATT&CK matrix -->
+        <div class="col-span-3 bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col min-h-0">
+            <div class="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
+                <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">ATT&amp;CK coverage by tactic</h2>
+                <div class="flex gap-3 text-[11px] text-slate-500">
+                    <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-500 align-middle"></span> detected</span>
+                    <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-orange-500 align-middle"></span> missed</span>
+                    <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-slate-300 align-middle"></span> not run yet</span>
+                </div>
+            </div>
+            <div id="matrix" class="flex gap-3 overflow-auto flex-1 pb-1"></div>
+            <div id="extra" class="mt-2 space-y-2 shrink-0"></div>
+        </div>
+
+        <!-- Drafts -->
+        <div class="col-span-2 bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col overflow-hidden min-h-0">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 pb-2 border-b border-slate-100">Proposed rules: your decision</h2>
+            <p id="model" class="text-[11px] text-slate-400 mb-2"></p>
+            <div class="overflow-y-auto flex-1 pr-1 space-y-3">
+                <div id="deploy-panel"></div>
+                <div id="adopted"></div>
+                <div id="rules" class="space-y-3"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    const API = 'http://127.0.0.1:8082';
+    const POST_JSON = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' };
+    const TACTIC_ORDER = ['Discovery', 'Credential Access', 'Persistence', 'Defense Evasion', 'Command and Control', 'Retired / unknown'];
+    const TEST_STYLE = {
+        fires: ['bg-emerald-100 text-emerald-800 border-emerald-300', 'Fires in Wazuh, no FPs'],
+        fires_with_issues: ['bg-amber-100 text-amber-800 border-amber-300', 'Fires, with issues'],
+        does_not_fire: ['bg-rose-100 text-rose-700 border-rose-300', 'Does not fire'],
+        invalid: ['bg-rose-100 text-rose-700 border-rose-300', 'Rejected by Wazuh'],
+        untestable: ['bg-slate-100 text-slate-600 border-slate-300', 'Not testable'],
+        already_covered: ['bg-blue-100 text-blue-800 border-blue-300', 'Already covered'],
+        error: ['bg-rose-100 text-rose-700 border-rose-300', 'Test error'],
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const fmt = (iso) => iso ? new Date(iso).toLocaleString() : '';
+    let rulesSig = '', analyses = {}, busy = false;
+
+    async function refresh() {
+        if (busy) return; busy = true;
+        try {
+            const res = await fetch(`${API}/api/data?_ts=${Date.now()}`, { cache: 'no-store' });
+            if (!res.ok) throw new Error('API unreachable');
+            const data = await res.json();
+            $('api-status').textContent = 'Live (3s)';
+            renderButtons(data.is_analyzing, !!(data.deploy || {}).running);
+            renderScore(data.report || {}, data.history || []);
+            renderSelfCheck((data.report || {}).self_check);
+            renderMatrix(data.report || {});
+            renderDeploy(data.deploy || {}, data.adopted || {});
+            renderProposals(data.rules || [], data.report || {}, data.deploy || {}, data.decisions || {}, data.is_analyzing);
+        } catch (e) {
+            $('api-status').textContent = 'Validation API offline';
+        } finally { busy = false; }
+    }
+
+    function renderButtons(analyzing, deploying) {
+        $('btn-reset').disabled = analyzing || deploying;
+        $('btn-reset').classList.toggle('opacity-50', analyzing || deploying);
+        $('btn-reset').title = (analyzing || deploying) ? 'Wait for the running analysis/deployment to finish' : '';
+        $('run-spinner').classList.toggle('hidden', !analyzing);
+        $('run-text').textContent = analyzing ? 'Analyzing (drafting + testing rules)...' : 'Run Gap Analysis';
+        $('btn-run').disabled = analyzing;
+        $('btn-run').classList.toggle('opacity-60', analyzing);
+    }
+
+    function renderScore(r, history) {
+        const total = r.total_emulations || 0, det = r.detected_count || 0;
+        $('cov-pct').textContent = total ? `${r.coverage_pct ?? Math.round(100 * det / total)}%` : '–';
+        $('cov-n').textContent = total ? `${det} of ${total} techniques detected (kept-undetected excluded)` : 'run attacks, then analyze';
+        $('gap-count').textContent = total ? (r.gap_count ?? 0) : '–';
+        $('mttd').textContent = r.mttd_seconds != null ? `${r.mttd_seconds}s` : '–';
+        $('last-run').textContent = r.generated_at ? new Date(r.generated_at).toLocaleTimeString() : 'never';
+        $('window').textContent = r.generated_at ? `${new Date(r.generated_at).toLocaleDateString()} · window ${r.detection_window_minutes} min` : '';
+        $('trend').innerHTML = history.map(h => {
+            const pct = h.coverage_pct || 0;
+            return `<div class="flex-1 min-w-[4px] rounded-t ${pct >= 80 ? 'bg-emerald-500' : pct >= 40 ? 'bg-amber-400' : 'bg-orange-500'}" style="height:${Math.max(4, pct)}%" title="${esc(fmt(h.generated_at))}: ${esc(h.detected)}/${esc(h.total)} (${esc(pct)}%)"></div>`;
+        }).join('') || '<div class="text-[11px] text-slate-400">no runs yet</div>';
+        $('trend-n').textContent = history.length ? `last ${history.length} analyses` : '';
+    }
+
+    const SC_STYLE = {
+        ok:         ['bg-emerald-50 border-emerald-300', 'text-emerald-700', '✓ OK'],
+        broken:     ['bg-rose-50 border-rose-400', 'text-rose-700', '✗ BROKEN'],
+        warning:    ['bg-amber-50 border-amber-300', 'text-amber-700', '! Warning'],
+        not_run:    ['bg-white border-slate-200', 'text-slate-500', 'Not run yet'],
+        no_control: ['bg-white border-slate-200', 'text-slate-500', 'No known gap'],
+    };
+    function renderSelfCheck(sc) {
+        const [box, txt, label] = SC_STYLE[sc?.status] || SC_STYLE.no_control;
+        $('selfcheck').className = `rounded-xl border p-3 shadow-sm ${box}`;
+        $('sc-status').className = `text-2xl font-black ${txt}`;
+        $('sc-status').textContent = sc ? label : '–';
+        $('sc-detail').textContent = sc ? sc.detail : 'Run Gap Analysis';
+    }
+
+    function renderMatrix(r) {
+        const results = Object.fromEntries([...(r.results || []), ...(r.kept || [])].map(x => [x.technique_id, x]));
+        const catalog = r.catalog || [];
+        const byTactic = {};
+        for (const t of catalog) (byTactic[t.tactic] ||= []).push({ ...t, result: results[t.id] });
+        const tactics = TACTIC_ORDER.filter(t => byTactic[t]).concat(Object.keys(byTactic).filter(t => !TACTIC_ORDER.includes(t)));
+        if (!tactics.length) {
+            $('matrix').innerHTML = '<div class="text-sm text-slate-400 p-4">No analysis yet. Run attacks from the Offensive HUD, then click Run Gap Analysis.</div>';
+        } else {
+            $('matrix').innerHTML = tactics.map(tac => `
+                <div class="min-w-[190px] flex-1">
+                    <div class="text-[11px] font-black uppercase tracking-wide text-slate-600 bg-slate-100 rounded-md px-2 py-1.5 mb-2 text-center">${esc(tac)}</div>
+                    <div class="space-y-2">${byTactic[tac].map(cell).join('')}</div>
+                </div>`).join('');
+        }
+        const extra = [];
+        if ((r.retired || []).length) extra.push(`<div class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-2">
+            <b>Retired technique IDs in the execution log</b> (renamed or removed from the catalog, not counted): ${r.retired.map(x => `${esc(x.technique_id)} ×${esc(x.executions)}`).join(', ')}. Clear Data to remove them.</div>`);
+        for (const e of r.ai_errors || []) extra.push(`<div class="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-lg p-2">${esc(e)}</div>`);
+        $('extra').innerHTML = extra.join('');
+    }
+
+    function cell(t) {
+        const x = t.result;
+        if (t.kept_undetected) {
+            const ok = x && !x.detected;
+            return `<div class="rounded-lg border-2 border-dashed ${!x ? 'border-slate-300 bg-slate-50' : ok ? 'border-violet-300 bg-violet-50' : 'border-rose-400 bg-rose-50'} p-2.5">
+                <div class="flex items-center gap-1.5"><span class="text-[9px] font-black uppercase tracking-wide text-violet-700 bg-violet-100 rounded px-1">Kept undetected</span>
+                    <a href="https://attack.mitre.org/techniques/${esc(t.id.replace('.', '/'))}/" target="_blank" rel="noopener" class="font-mono font-bold text-xs text-slate-800 hover:underline">${esc(t.id)}</a></div>
+                <div class="text-[11px] font-semibold text-slate-700 leading-snug mt-0.5">${esc(t.name)}</div>
+                <div class="text-[11px] mt-1 ${!x ? 'text-slate-500' : ok ? 'text-violet-800' : 'text-rose-700 font-bold'}">${!x ? 'Not run yet: must stay MISSED' : ok ? `Got through, as you chose · ${esc(x.executions)} run(s)` : 'DETECTED: the self-check failed'}</div>
+                ${x ? `<div class="text-[10px] text-slate-400">last run ${esc(fmt(x.last_executed))}</div>` : ''}
+                <div class="text-[10px] text-slate-500 mt-1">Accepted gap (your decision). Excluded from coverage.</div>
+            </div>`;
+        }
+        const color = !x ? 'border-slate-200 bg-slate-50' : x.detected ? 'border-emerald-300 bg-emerald-50' : 'border-orange-300 bg-orange-50';
+        const dot = !x ? 'bg-slate-300' : x.detected ? 'bg-emerald-500' : 'bg-orange-500';
+        const ev = x?.evidence;
+        return `<div class="rounded-lg border ${color} p-2.5">
+            <div class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full ${dot} shrink-0"></span>
+                <a href="https://attack.mitre.org/techniques/${esc(t.id.replace('.', '/'))}/" target="_blank" rel="noopener" class="font-mono font-bold text-xs text-slate-800 hover:underline">${esc(t.id)}</a></div>
+            <div class="text-[11px] font-semibold text-slate-700 leading-snug mt-0.5">${esc(t.name)}</div>
+            ${x ? `<div class="text-[11px] text-slate-500 mt-1">${x.detected ? 'Detected' : 'Missed'} on latest run · ${esc(x.detected_runs)}/${esc(x.executions)} runs detected</div>
+                   <div class="text-[10px] text-slate-400">last run ${esc(fmt(x.last_executed))}</div>
+                   ${ev ? `<div class="text-[11px] text-emerald-800 mt-1 leading-snug">${esc(ev.source)}: ${esc(ev.rule_name)} <span class="text-slate-500">(+${esc(ev.delay_seconds)}s)</span></div>` : ''}
+                   ${!x.detected && x.diagnosis ? `<div class="text-[11px] mt-1 font-semibold ${x.diagnosis.startsWith('Telemetry gap') ? 'text-blue-800' : 'text-orange-800'}">${esc(x.diagnosis)}</div>` : ''}
+                   ${!x.detected && x.adopted_rule ? `<div class="text-[11px] text-blue-700 mt-1 font-semibold">Rule ${esc(x.adopted_rule.ids.join(', '))} deployed ${esc(x.adopted_rule.adopted_at)}: re-run the attack to verify</div>` : ''}
+                   ${!x.detected && x.expected_detection ? `<div class="text-[10px] text-slate-500 mt-1">Expected: ${esc(x.expected_detection)}</div>` : ''}`
+                : '<div class="text-[11px] text-slate-400 mt-1">Not run yet</div>'}
+        </div>`;
+    }
+
+    function renderDeploy(d, adopted) {
+        const panel = $('deploy-panel');
+        if (d.action) {
+            const state = d.running ? ['bg-blue-50 border-blue-300 text-blue-900', 'Deploying…'] :
+                d.ok ? ['bg-emerald-50 border-emerald-300 text-emerald-900', 'Deployed'] : ['bg-rose-50 border-rose-300 text-rose-900', 'Not deployed'];
+            const verb = d.action === 'remove' ? 'Removing' : 'Deploying';
+            panel.innerHTML = `<div class="rounded-xl border ${state[0]} p-3">
+                <div class="flex justify-between items-center text-xs font-bold mb-1.5">
+                    <span>${esc(verb)} rule for ${esc(d.technique)}: ${esc(d.running ? 'in progress' : state[1])}</span>
+                    ${d.running ? '<span class="animate-pulse">testing in Wazuh + restarting manager (about 1 min)</span>' : `<span class="font-normal text-slate-500">${esc(fmt(d.finished_at))}</span>`}
+                </div>
+                <pre class="text-[10.5px] bg-white/70 rounded p-2 max-h-40 overflow-y-auto leading-snug">${esc((d.log || []).filter(l => !/ PASS$/.test(l)).join('\n'))}</pre>
+            </div>`;
+        } else panel.innerHTML = '';
+        const techs = Object.entries(adopted);
+        $('adopted').innerHTML = techs.length ? `<div class="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+            <div class="text-xs font-bold uppercase text-emerald-800 mb-2">Deployed from drafts (rules/wazuh/adopted_rules.xml)</div>
+            ${techs.map(([t, a]) => `<div class="flex justify-between items-center gap-2 text-xs py-1">
+                <span><b class="font-mono">${esc(t)}</b> → rule ${esc(a.ids.join(', '))} <span class="text-slate-500">· ${esc(a.adopted_at)} · ${esc(a.note)}</span></span>
+                <button data-unadopt="${esc(t)}" ${d.running ? 'disabled' : ''} class="shrink-0 px-2 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-rose-50 disabled:opacity-50">Remove</button>
+            </div>`).join('')}</div>` : '';
+    }
+
+    const keyOf = (tech) => tech.replace('.', '_').toLowerCase() + '_auto';
+    let files = {};   // filename -> content
+
+    function renderProposals(rules, r, d, decisions, analyzing) {
+        $('model').textContent = 'Nothing is added to Wazuh until you click "Add rule". Proposals are replayed through Wazuh on every analysis.'
+            + (r.rule_model ? ` Last proposals written by ${r.rule_model}.` : '');
+        const sig = JSON.stringify([rules, r.draft_tests, decisions, !!(d && d.running), analyzing, r.generated_at]);
+        if (sig === rulesSig) return;            // don't redraw (keeps open reviews) unless something changed
+        rulesSig = sig;
+        files = Object.fromEntries(rules.map(x => [x.filename, x.content]));
+        const catalog = r.catalog || [];
+        const resultOf = Object.fromEntries([...(r.results || []), ...(r.kept || [])].map(x => [x.technique_id, x]));
+        const tests = r.draft_tests || {};
+
+        // group draft files per technique
+        const groups = {};
+        for (const t of catalog) {
+            const k = keyOf(t.id);
+            const own = rules.filter(x => x.filename.startsWith(k + '.') || x.filename.startsWith(k + '_'));
+            const missed = resultOf[t.id] && !resultOf[t.id].detected;
+            if (own.length || decisions[t.id] || (missed && (resultOf[t.id].diagnosis || '').startsWith('Rule gap'))) {
+                groups[t.id] = { t, result: resultOf[t.id], decision: decisions[t.id],
+                    wazuh: own.find(x => x.filename.endsWith('_wazuh.xml')), sigma: own.find(x => x.filename.endsWith('.yml')),
+                    invalid: own.find(x => x.filename.endsWith('.INVALID.txt')) };
+            }
+        }
+        const list = Object.values(groups).sort((a, b) => (!!a.decision - !!b.decision) || a.t.id.localeCompare(b.t.id));
+        if (!list.length) {
+            $('rules').innerHTML = `<div class="p-6 text-center text-xs text-slate-400 leading-relaxed">No proposals right now.<br>
+                Every technique you ran was detected, or its miss is a telemetry gap (fix the pipeline, no rule needed).<br>
+                When an attack gets through because no rule matches it, the AI proposes one here and <b>you</b> decide: add it, or keep the attack undetected.</div>`;
+            return;
+        }
+        const busy = (d && d.running) || analyzing;
+        $('rules').innerHTML = list.map(g => {
+            const { t, result, decision, wazuh, sigma, invalid } = g;
+            const test = wazuh ? tests[wazuh.filename] : null;
+            const [tcls, tlabel] = test ? (TEST_STYLE[test.status] || TEST_STYLE.error) : ['', ''];
+            const canAdd = test && test.status === 'fires' && !busy;
+            const head = decision
+                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-violet-100 text-violet-800 border-violet-300">Kept undetected</span>`
+                : `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-amber-100 text-amber-800 border-amber-300">Needs your decision</span>`;
+            return `<div class="rounded-xl border ${decision ? 'border-violet-200 bg-violet-50/40' : 'border-amber-200 bg-amber-50/30'} p-3">
+                <div class="flex justify-between items-start gap-2">
+                    <div><span class="font-mono font-black text-sm text-slate-900">${esc(t.id)}</span> <span class="text-xs font-semibold text-slate-600">${esc(t.name)}</span></div>
+                    ${head}
+                </div>
+                ${decision ? `<div class="text-[11px] text-violet-900 mt-1"><b>Your reason:</b> ${esc(decision.reason)} <span class="text-slate-500">(${esc(decision.decided_at)})</span></div>` : ''}
+                ${result && !result.detected && result.diagnosis ? `<div class="text-[11px] text-slate-600 mt-1">${esc(result.diagnosis)}</div>` : ''}
+                ${!result ? `<div class="text-[11px] text-slate-500 mt-1">Not run since the last Clear Data.</div>` : ''}
+
+                ${wazuh ? `
+                <div class="mt-2 text-[11px]"><span class="font-bold text-slate-600 uppercase text-[10px] mr-1">Proposed Wazuh rule</span>
+                    ${test ? `<span class="px-2 py-0.5 rounded-full font-bold border ${tcls}">${esc(tlabel)}</span> <span class="text-slate-600">${esc(test.detail)}</span>` : '<span class="text-slate-400">not tested yet (Run Gap Analysis)</span>'}</div>
+                <pre class="mt-1.5 text-[11px] text-slate-200 bg-slate-900 p-3 rounded-lg overflow-x-auto max-h-56 leading-relaxed">${esc(wazuh.content)}</pre>` : ''}
+                ${sigma ? `<details class="mt-1.5"><summary class="text-[11px] font-semibold text-slate-600 cursor-pointer">Sigma version (portable, for documentation)</summary>
+                    <pre class="mt-1 text-[11px] text-slate-200 bg-slate-800 p-3 rounded-lg overflow-x-auto max-h-48">${esc(sigma.content)}</pre></details>` : ''}
+                ${invalid ? `<div class="mt-2 text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded p-2">The AI's output was invalid: ${esc(invalid.content.split('\n').filter(l => l.startsWith('# ') && !l.startsWith('# AI')).join(' ').replace(/# /g, ''))}</div>` : ''}
+                ${!wazuh && !invalid ? `<div class="mt-2 text-[11px] text-slate-500">No proposal yet.</div>` : ''}
+                ${wazuh && test && test.status !== 'fires' ? `<div class="mt-1.5 text-[11px] text-slate-500">"Add rule" needs a passing test (fires on the attack and its variants, silent on normal commands). Try Regenerate.</div>` : ''}
+
+                <div class="flex flex-wrap gap-1.5 mt-2.5">
+                    ${wazuh ? `<button data-act="adopt" data-file="${esc(wazuh.filename)}" data-tech="${esc(t.id)}" ${canAdd ? '' : 'disabled'} class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-md disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed">Add rule to Wazuh</button>` : ''}
+                    ${decision
+                        ? `<button data-act="again" data-tech="${esc(t.id)}" ${busy ? 'disabled' : ''} class="px-2.5 py-1 bg-white border border-violet-300 text-violet-800 text-[11px] font-bold rounded-md hover:bg-violet-50 disabled:opacity-50">Decide again</button>`
+                        : `<button data-act="keep" data-tech="${esc(t.id)}" ${busy ? 'disabled' : ''} class="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold rounded-md disabled:opacity-50">Keep undetected</button>`}
+                    <button data-act="redraft" data-tech="${esc(t.id)}" ${busy ? 'disabled' : ''} class="px-2.5 py-1 bg-white border border-slate-300 text-slate-700 text-[11px] font-bold rounded-md hover:bg-slate-50 disabled:opacity-50">${wazuh || invalid ? 'Regenerate' : 'Generate proposal'}</button>
+                    ${wazuh ? `<button data-act="analyze" data-file="${esc(wazuh.filename)}" class="px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold rounded-md">Analyze drawbacks</button>` : ''}
+                </div>
+                ${wazuh ? `<div data-analysis="${esc(wazuh.filename)}" class="${analyses[wazuh.filename] ? '' : 'hidden'} mt-2 p-2.5 bg-orange-50 border-l-4 border-orange-500 rounded-r-lg text-xs text-orange-950">${analyses[wazuh.filename] || ''}</div>` : ''}
+            </div>`;
+        }).join('');
+    }
+
+    async function analyzeRule(filename, box) {
+        box.classList.remove('hidden');
+        box.innerHTML = '<span class="font-semibold animate-pulse">Asking the local AI for a review...</span>';
+        try {
+            const res = await fetch(`${API}/api/analyze`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rule_content: files[filename] || '' }) });
+            const data = await res.json();
+            analyses[filename] = `<strong>Operational review:</strong> ${esc(data.analysis)}`;
+        } catch (e) {
+            analyses[filename] = '<span class="text-rose-600 font-semibold">AI review failed or timed out.</span>';
+        }
+        box.innerHTML = analyses[filename];
+    }
+
+    $('btn-run').addEventListener('click', async () => {
+        try { await fetch(`${API}/api/run`, POST_JSON); refresh(); } catch (e) { alert('Cannot reach the Validation API.'); }
+    });
+    $('btn-reset').addEventListener('click', async () => {
+        if (!confirm('Clear the execution log, the current gap report and all proposed rules?\n(Run history, alerts, deployed rules and your keep-undetected decisions are kept.)')) return;
+        try { await fetch(`${API}/api/reset`, POST_JSON); analyses = {}; rulesSig = ''; refresh(); } catch (e) { alert('Reset failed.'); }
+    });
+    async function postJSON(path, body) {
+        const res = await fetch(`${API}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) alert(data.message || `Request failed (${res.status})`);
+        rulesSig = ''; refresh();
+    }
+    $('rules').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+        const { act, tech, file } = b.dataset;
+        if (act === 'analyze') return analyzeRule(file, document.querySelector(`[data-analysis="${CSS.escape(file)}"]`));
+        if (act === 'adopt' && confirm(`Add the proposed rule for ${tech} to Wazuh?\n\nIt is re-tested first, then the full rule test suite runs and the manager restarts (about 1 minute). Anything failing is rolled back.`))
+            return postJSON('/api/adopt', { filename: file });
+        if (act === 'keep') {
+            const reason = prompt(`Keep ${tech} undetected (accept the risk)?\n\nWhy? This is recorded in rules/gap_decisions.yml. The attack will keep getting through, and the self-check will verify it stays reported as MISSED.`, '');
+            if (reason !== null) postJSON('/api/decision', { technique: tech, decision: 'keep_undetected', reason });
+            return;
+        }
+        if (act === 'again' && confirm(`Decide again on ${tech}?\n\nIt goes back to "Needs your decision" and counts as a missed technique in coverage.`))
+            return postJSON('/api/decision', { technique: tech, decision: 'decide_again' });
+        if (act === 'redraft' && confirm(`Ask the AI for a new proposal for ${tech}? The current one is discarded.`))
+            return postJSON('/api/redraft', { technique: tech });
+    });
+    $('adopted').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-unadopt]');
+        if (b && confirm(`Remove the adopted rule for ${b.dataset.unadopt} from Wazuh?`)) postJSON('/api/unadopt', { technique: b.dataset.unadopt });
+    });
+
+    refresh();
+    setInterval(refresh, 3000);
+    </script>
+</body>
+</html>

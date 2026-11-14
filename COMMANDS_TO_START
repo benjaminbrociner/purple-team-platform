@@ -1,0 +1,156 @@
+-----NEED TO KNOW SETUP ALONG THE WAY----- 
+1. LM Studio needs to run on port 1234
+2. Need to configure Zeek and Suricata to listen to the right newtwork adapter .
+3. Zeek JSON Logging : You must add @load policy/tuning/json-logs.zeek to the bottom of the Zeek local.zeek configuration file before deploying it.
+4. Docker Permissions : The command sudo usermod -aG docker $USER adds your user to the Docker group, but Linux does not apply this group change to your active terminal session. 
+                        If you do not log out and log back in (or run su - $USER) immediately after that command, the subsequent Wazuh docker compose commands will fail with permission denied errors.
+------------------------------------------
+
+1.Install the baseline Linux utilities, Python environments, and the auditd sensor to capture process execution.
+Bash
+
+sudo apt-get update && sudo apt-get upgrade -y
+sudo apt-get install -y curl wget git jq software-properties-common apt-transport-https ca-certificates auditd graphviz python3-venv python3-pip
+
+# Configure auditd to track REDOPS Trace IDs
+'''
+echo "-a exit,always -F arch=b64 -S execve -k audit-wazuh-c" | sudo tee -a /etc/audit/audit.rules
+sudo auditctl -R /etc/audit/audit.rules
+'''
+
+Verification: Running  will output your newly added execve rule.
+''' 
+sudo auditctl -l
+'''
+
+2.Network Sensors (Suricata & Zeek):
+Install the network intrusion detection system and metadata trackers.Bash# Install Suricata
+'''
+sudo add-apt-repository ppa:oisf/suricata-stable -y
+sudo apt-get update
+sudo apt-get install -y suricata
+sudo suricata-update
+sudo systemctl enable --now suricata
+'''
+# Install Zeek
+'''
+sudo apt-get install -y zeek zeekctl
+sudo zeekctl deploy
+'''
+Verification: Both show as running.
+'''
+sudo zeekctl status
+systemctl status suricata
+'''
+
+3.Docker & Wazuh SIEM:
+Install Docker, allocate the required memory for the Wazuh indexer, and boot the SIEM stack.
+'''
+curl -fsSL https://get.docker.com -o get-docker.sh
+
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+'''
+
+# Allocate memory for the Indexer
+'''
+
+echo "vm.max_map_count=262144" | sudo tee -a /etc/sysctl.conf
+sudo sysctl -p
+'''
+
+# Boot the Wazuh stack (assuming wazuh-docker was transferred in your folder)
+'''
+
+cd ~/purple-team-platform/wazuh-docker/single-node
+sudo docker compose -f generate-indexer-certs.yml run --rm generator
+sudo docker compose up -d
+'''
+
+Verification: Will list the active manager, indexer, and dashboard containers.
+'''
+
+sudo docker ps
+'''
+
+4.Wazuh Agent & Telemetry Bridge: 
+Install the host agent to collect the auditd logs, then establish the unbuffered container bridge to your custom pipeline.
+Bash# Install the Agent
+'''
+
+curl -s https://packages.wazuh.com/key/GPG-KEY-WAZUH | sudo gpg --no-default-keyring --keyring gnupg-ring:/usr/share/keyrings/wazuh.gpg --import
+sudo chmod 644 /usr/share/keyrings/wazuh.gpg
+echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" | sudo tee /etc/apt/sources.list.d/wazuh.list
+sudo apt-get update
+sudo WAZUH_MANAGER="127.0.0.1" apt-get install -y wazuh-agent
+'''
+
+# Map the audit logs and restart
+'''
+sudo sed -i '/<\/ossec_config>/i \  <localfile>\n    <log_format>audit</log_format>\n    <location>/var/log/audit/audit.log</location>\n  </localfile>' /var/ossec/etc/ossec.conf
+sudo systemctl enable --now wazuh-agent
+'''
+
+# Establish the live telemetry bridge
+'''
+nohup sudo docker exec -t single-node-wazuh.manager-1 tail -F /var/ossec/logs/alerts/alerts.json > ~/purple-team-platform/data/wazuh_logs/alerts.json 2>/dev/null &
+'''
+
+Verification: Will output raw JSON alerts.
+'''
+tail -n 5 ~/purple-team-platform/data/wazuh_logs/alerts.json 
+'''
+
+5.Python Backend Services:
+Build your virtual environment, install packages, and daemonize your defensive and offensive applications.Bashcd ~/purple-team-platform
+'''
+python3 -m venv .venv
+source .venv/bin/activate
+pip install fastapi uvicorn websockets pydantic diagrams aiofiles
+'''
+
+# Create the Defensive Service
+'''
+sudo bash -c 'cat > /etc/systemd/system/purple-defensive.service <<EOF
+[Unit]
+Description=Defensive SOC AI Pipeline
+After=network.target
+[Service]
+User=$USER
+WorkingDirectory=/home/$USER/purple-team-platform
+Environment="PATH=/home/$USER/purple-team-platform/.venv/bin"
+ExecStart=/home/$USER/purple-team-platform/.venv/bin/python server.py
+Restart=always
+[Install]
+WantedBy=multi-user.target
+EOF'
+'''
+
+# Create the Offensive Service
+'''
+sudo bash -c 'cat > /etc/systemd/system/purple-offensive.service <<EOF
+[Unit]
+Description=REDOPS Offensive Attack Dashboard
+After=network.target
+[Service]
+User=$USER
+WorkingDirectory=/home/$USER/purple-team-platform
+Environment="PATH=/home/$USER/purple-team-platform/.venv/bin"
+ExecStart=/home/$USER/purple-team-platform/.venv/bin/python app.py
+Restart=always
+[Install]
+WantedBy=multi-user.target
+EOF'
+'''
+
+# Start both services
+'''
+sudo systemctl daemon-reload
+sudo systemctl enable --now purple-defensive.service
+sudo systemctl enable --now purple-offensive.service
+'''
+
+Verification: service will show the service as "active (running)".
+'''
+sudo systemctl status purple-defensive
+'''

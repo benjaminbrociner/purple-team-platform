@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Defensive SOC HUD</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .chip-off { opacity: .35; }
+        #drawer { transition: transform .2s ease; }
+        #drawer.closed { transform: translateX(105%); }
+        pre { white-space: pre-wrap; word-break: break-all; }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans p-5 h-screen flex flex-col overflow-hidden">
+
+    <!-- Header -->
+    <header class="flex justify-between items-center mb-3 border-b border-slate-200 bg-white p-4 rounded-xl shadow-sm shrink-0">
+        <div>
+            <h1 class="text-2xl font-black tracking-tight text-blue-600">Defensive SOC Pipeline</h1>
+            <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Live Detection &amp; Triage</p>
+        </div>
+        <div class="flex items-center gap-3">
+            <input type="text" id="search" placeholder="Search rule, MITRE, IP, command, alert id..." class="bg-slate-50 border border-slate-300 text-sm rounded-lg px-3.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white w-80 shadow-inner">
+            <a href="attack-map.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">ATT&CK Map</a>
+            <span id="ws-status" class="px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-100 text-amber-700 border border-amber-300">Connecting...</span>
+        </div>
+    </header>
+
+    <!-- Stats -->
+    <section class="grid grid-cols-8 gap-3 mb-3 shrink-0" id="stats">
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Critical · 24h</div><div id="st-critical" class="text-2xl font-black text-red-700">0</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">High · 24h</div><div id="st-high" class="text-2xl font-black text-rose-600">0</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Medium · 24h</div><div id="st-medium" class="text-2xl font-black text-amber-600">0</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Low · 24h</div><div id="st-low" class="text-2xl font-black text-sky-600">0</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Open queue</div><div id="st-open" class="text-2xl font-black text-slate-800">0</div><div class="text-[10px] text-slate-400">new + investigating</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Closed as TP / FP</div><div class="text-2xl font-black text-slate-800"><span id="st-tp">0</span> / <span id="st-fp">0</span></div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Suppressed · 24h</div><div id="st-suppressed" class="text-2xl font-black text-slate-400">0</div><div class="text-[10px] text-slate-400">rules/suppressions.yml</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm" title="Alerts you closed as true/false positive where the AI also gave a verdict"><div class="text-[11px] font-bold uppercase text-slate-500">AI agrees with you</div><div id="st-ai" class="text-2xl font-black text-violet-600">–</div><div id="st-ai-n" class="text-[10px] text-slate-400">no verdicts yet</div></div>
+    </section>
+
+    <!-- Filters -->
+    <section class="flex flex-wrap items-center gap-2 mb-3 bg-white rounded-xl border border-slate-200 p-2.5 shadow-sm shrink-0 text-xs">
+        <span class="font-bold uppercase text-slate-500 mr-1">Severity</span>
+        <button data-sev="critical" class="sev-chip px-2.5 py-1 rounded-md font-bold text-white bg-red-700">critical</button>
+        <button data-sev="high" class="sev-chip px-2.5 py-1 rounded-md font-bold text-white bg-rose-500">high</button>
+        <button data-sev="medium" class="sev-chip px-2.5 py-1 rounded-md font-bold text-white bg-amber-500">medium</button>
+        <button data-sev="low" class="sev-chip px-2.5 py-1 rounded-md font-bold text-white bg-sky-500">low</button>
+        <button data-sev="info" class="sev-chip px-2.5 py-1 rounded-md font-bold text-white bg-slate-400">info</button>
+        <span class="mx-2 h-5 w-px bg-slate-200"></span>
+        <select id="f-source" class="border border-slate-300 rounded-md px-2 py-1 bg-slate-50">
+            <option value="">All sources</option><option>Wazuh</option><option>Suricata</option><option value="offensive-engine">Simulations</option>
+        </select>
+        <select id="f-triage" class="border border-slate-300 rounded-md px-2 py-1 bg-slate-50">
+            <option value="open">Open (new + investigating)</option><option value="">Any status</option>
+            <option value="new">New</option><option value="investigating">Investigating</option>
+            <option value="true_positive">True positive</option><option value="false_positive">False positive</option><option value="closed">Closed</option>
+        </select>
+        <select id="f-verdict" class="border border-slate-300 rounded-md px-2 py-1 bg-slate-50">
+            <option value="">Any AI verdict</option><option value="TRUE_POSITIVE">AI: true positive</option>
+            <option value="BENIGN_FALSE_POSITIVE">AI: benign</option><option value="none">AI: no verdict</option>
+        </select>
+        <select id="f-sort" class="border border-slate-300 rounded-md px-2 py-1 bg-slate-50">
+            <option value="time">Newest first</option><option value="severity">Highest severity first</option><option value="count">Most repeated first</option>
+        </select>
+        <span class="mx-2 h-5 w-px bg-slate-200"></span>
+        <label class="flex items-center gap-1.5"><input type="checkbox" id="f-group" checked> Group repeats</label>
+        <label class="flex items-center gap-1.5"><input type="checkbox" id="f-sim" checked> Show simulations</label>
+        <label class="flex items-center gap-1.5"><input type="checkbox" id="f-suppressed"> Show suppressed</label>
+        <span id="result-count" class="ml-auto text-slate-500 font-semibold"></span>
+    </section>
+
+    <div class="flex gap-4 flex-1 min-h-0">
+        <!-- Alerts -->
+        <div class="flex-1 overflow-y-auto space-y-2.5 pr-1" id="alerts">
+            <div id="loading" class="text-sm text-slate-400 p-4">Loading alert history...</div>
+        </div>
+
+        <!-- Network sidebar -->
+        <div class="w-72 shrink-0 flex flex-col gap-3">
+            <div class="bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col h-1/2 overflow-hidden">
+                <div class="p-3 bg-blue-50/70 border-b border-slate-200 flex flex-col gap-2">
+                    <div class="flex items-center justify-between">
+                        <span class="font-bold text-xs uppercase tracking-wider text-blue-700">Domains (24h)</span>
+                        <span id="domain-count" class="text-xs font-bold text-blue-600 bg-blue-100 px-2 py-0.5 rounded-full">0</span>
+                    </div>
+                    <input type="text" id="search-domains" placeholder="Search domains..." class="bg-white border border-slate-200 text-xs rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-blue-500">
+                </div>
+                <div class="p-2.5 overflow-y-auto text-xs font-mono space-y-1 flex-1" id="live-domains"></div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col h-1/2 overflow-hidden">
+                <div class="p-3 bg-blue-50/70 border-b border-slate-200 flex flex-col gap-2">
+                    <div class="flex items-center justify-between">
+                        <span class="font-bold text-xs uppercase tracking-wider text-blue-700">Remote IPs (24h)</span>
+                        <span id="ip-count" class="text-xs font-bold text-blue-600 bg-blue-100 px-2 py-0.5 rounded-full">0</span>
+                    </div>
+                    <input type="text" id="search-ips" placeholder="Search IPs..." class="bg-white border border-slate-200 text-xs rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-blue-500">
+                </div>
+                <div class="p-2.5 overflow-y-auto text-xs font-mono space-y-1 flex-1" id="live-ips"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Detail drawer -->
+    <aside id="drawer" class="closed fixed top-0 right-0 h-full w-[640px] max-w-full bg-white shadow-2xl border-l border-slate-200 flex flex-col z-50">
+        <div class="p-4 border-b border-slate-200 flex justify-between items-start gap-3 bg-slate-50">
+            <div class="min-w-0">
+                <div id="d-meta" class="text-xs text-slate-500 font-mono"></div>
+                <h2 id="d-title" class="text-lg font-black text-slate-900 leading-snug"></h2>
+                <div id="d-badges" class="flex flex-wrap gap-1.5 mt-1.5"></div>
+            </div>
+            <button id="d-close" class="text-slate-400 hover:text-slate-800 text-2xl leading-none px-2">&times;</button>
+        </div>
+        <div class="flex-1 overflow-y-auto p-4 space-y-4 text-sm" id="d-body"></div>
+    </aside>
+
+    <script>
+    // ------------------------------------------------------------------ state
+    const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
+    const SEV_BG = { critical: 'bg-red-700', high: 'bg-rose-500', medium: 'bg-amber-500', low: 'bg-sky-500', info: 'bg-slate-400' };
+    const TRIAGE_LABEL = { new: 'New', investigating: 'Investigating', true_positive: 'True positive', false_positive: 'False positive', closed: 'Closed' };
+    const TRIAGE_STYLE = {
+        new: 'bg-slate-100 text-slate-600 border-slate-300', investigating: 'bg-amber-100 text-amber-800 border-amber-300',
+        true_positive: 'bg-red-100 text-red-800 border-red-300', false_positive: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+        closed: 'bg-slate-200 text-slate-600 border-slate-300'
+    };
+    const MAX_RENDER = 300;
+
+    const alerts = new Map();           // alert_id -> alert
+    const expanded = new Set();         // expanded group keys
+    const sevFilter = new Set(Object.keys(SEV_RANK));
+    const domains = new Set(), ips = new Set();
+    let ws, drawerId = null, renderQueued = false;
+    let lastGroups = [];               // groups as rendered; actions refer to them by index
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const sevOf = (a) => (a.severity || 'info').toLowerCase();
+    const fmtTime = (iso) => iso ? new Date(iso).toLocaleString() : '';
+    const ago = (iso) => {
+        const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+        if (s < 60) return `${Math.floor(s)}s ago`; if (s < 3600) return `${Math.floor(s/60)}m ago`;
+        if (s < 86400) return `${Math.floor(s/3600)}h ago`; return `${Math.floor(s/86400)}d ago`;
+    };
+
+    // ------------------------------------------------------------------ websocket
+    function connect() {
+        ws = new WebSocket('ws://127.0.0.1:8765');
+        ws.onopen = () => {
+            alerts.clear(); expanded.clear();
+            $('ws-status').className = 'px-3.5 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 border border-emerald-300';
+            $('ws-status').textContent = 'Connected';
+        };
+        ws.onclose = () => {
+            $('ws-status').className = 'px-3.5 py-1.5 rounded-full text-xs font-bold bg-rose-100 text-rose-700 border border-rose-300';
+            $('ws-status').textContent = 'Disconnected';
+            setTimeout(connect, 3000);
+        };
+        ws.onmessage = (event) => {
+            const m = JSON.parse(event.data);
+            switch (m.type) {
+                case 'RAW_ALERT': onAlert(m); break;
+                case 'ENRICHMENT_DELTA': onEnrichment(m); break;
+                case 'TRIAGE_DELTA': onTriage(m); break;
+                case 'STATS': onStats(m); break;
+                case 'NETWORK_STATE': onNetwork(m); break;
+                case 'HISTORY_DONE': $('loading')?.remove(); break;
+                case 'ERROR': alert(m.message); break;
+            }
+        };
+    }
+
+    const MAX_ALERTS = 3000;   // keep a long-open tab fast; older alerts stay in the database
+    function pruneAlerts() {
+        if (alerts.size <= MAX_ALERTS) return;
+        const oldest = [...alerts.values()].sort((x, y) => Date.parse(x.received_at) - Date.parse(y.received_at));
+        for (const a of oldest.slice(0, alerts.size - MAX_ALERTS)) if (a.alert_id !== drawerId) alerts.delete(a.alert_id);
+    }
+    function onAlert(m) {
+        const prev = alerts.get(m.alert_id) || {};
+        alerts.set(m.alert_id, { ...prev, ...m, triage_status: m.triage_status || prev.triage_status || 'new' });
+        if (alerts.size > MAX_ALERTS + 200) pruneAlerts();
+        scheduleRender();
+    }
+    function onEnrichment(m) {
+        const a = alerts.get(m.alert_id); if (!a) return;
+        Object.assign(a, { ai_status: m.ai_status, ai_summary: m.summary, ai_confidence: m.confidence,
+                           ai_verdict: m.verdict ?? a.ai_verdict, ai_elapsed_ms: m.elapsed_ms });
+        scheduleRender();
+    }
+    function onTriage(m) {
+        const a = alerts.get(m.alert_id); if (!a) return;
+        Object.assign(a, { triage_status: m.triage_status, triage_notes: m.triage_notes, triage_updated_at: m.triage_updated_at });
+        scheduleRender();
+    }
+    function onStats(m) {
+        const s = m.severity_24h || {};
+        for (const k of ['critical', 'high', 'medium', 'low']) $('st-' + k).textContent = s[k] || 0;
+        const t = m.triage || {};
+        $('st-open').textContent = (t.new || 0) + (t.investigating || 0);
+        $('st-tp').textContent = t.true_positive || 0;
+        $('st-fp').textContent = t.false_positive || 0;
+        $('st-suppressed').textContent = m.suppressed_24h || 0;
+        const ai = m.ai_agreement || { agree: 0, total: 0 };
+        $('st-ai').textContent = ai.total ? `${Math.round(100 * ai.agree / ai.total)}%` : '–';
+        $('st-ai-n').textContent = ai.total ? `${ai.agree} of ${ai.total} verdicts` : 'close alerts as TP/FP to measure';
+    }
+    function onNetwork(m) {
+        if (m.domain && !domains.has(m.domain)) { domains.add(m.domain); addNet('live-domains', m.domain, 'text-blue-700 bg-blue-50 border-blue-100'); $('domain-count').textContent = domains.size; }
+        if (m.ip && !ips.has(m.ip)) { ips.add(m.ip); addNet('live-ips', m.ip, 'text-slate-700 bg-slate-50 border-slate-200'); $('ip-count').textContent = ips.size; }
+    }
+    function addNet(container, text, cls) {
+        const el = document.createElement('div');
+        el.className = `net-item truncate font-semibold px-2 py-0.5 rounded border ${cls}`;
+        el.textContent = text; el.title = text;
+        $(container).prepend(el);
+        filterNet(container === 'live-domains' ? 'search-domains' : 'search-ips', container);
+    }
+    function filterNet(inputId, container) {
+        const term = $(inputId).value.toLowerCase();
+        for (const el of $(container).children) el.style.display = el.textContent.toLowerCase().includes(term) ? '' : 'none';
+    }
+
+    // ------------------------------------------------------------------ evidence per source
+    function evidence(a) {
+        const p = a.payload || {};
+        const rows = [];
+        if (a.source === 'Suricata') {
+            const al = p.alert || {};
+            rows.push(['Signature', `${al.signature || ''} (SID ${al.signature_id ?? '?'})`]);
+            rows.push(['Category', al.category]);
+            rows.push(['Flow', `${p.src_ip}:${p.src_port ?? ''} → ${p.dest_ip}:${p.dest_port ?? ''} (${p.proto || ''}${p.app_proto ? ' / ' + p.app_proto : ''})`]);
+            if (p.http) rows.push(['HTTP', `${p.http.http_method || ''} ${p.http.hostname || ''}${p.http.url || ''} — UA: ${p.http.http_user_agent || ''}`]);
+            if (p.dns) rows.push(['DNS', JSON.stringify(p.dns.queries || p.dns.rrname || p.dns)]);
+            if (p.tls) rows.push(['TLS SNI', p.tls.sni]);
+        } else if (a.source === 'Wazuh') {
+            const r = p.rule || {}, d = p.data || {}, au = d.audit || {};
+            rows.push(['Wazuh rule', `${r.id} (level ${r.level}) — groups: ${(r.groups || []).join(', ')}`]);
+            rows.push(['Agent', `${(p.agent || {}).name || ''} ${(p.agent || {}).ip ? '(' + p.agent.ip + ')' : ''}`]);
+            rows.push(['Log source', p.location]);
+            if (au.exe) {
+                const args = Object.keys(au.execve || {}).sort().map(k => au.execve[k]).join(' ');
+                rows.push(['Process', au.exe]);
+                rows.push(['Command line', args || '(arguments not decoded)']);
+                rows.push(['User', `uid ${au.uid} / euid ${au.euid} / auid ${au.auid}`]);
+                rows.push(['Working dir', au.cwd]);
+                rows.push(['PID / PPID', `${au.pid} / ${au.ppid}`]);
+            }
+            if (d.srcip) rows.push(['Source IP', d.srcip]);
+            if (d.srcuser || d.dstuser) rows.push(['Users', `${d.srcuser || ''} → ${d.dstuser || ''}`]);
+            if (d.file) rows.push(['File', d.file]);
+            if (p.full_log) rows.push(['Full log', p.full_log]);
+        } else if (a.source === 'offensive-engine') {
+            rows.push(['Command', p.command]);
+            rows.push(['Exit code', p.exit_code]);
+        }
+        return rows.filter(r => r[1] !== undefined && r[1] !== null && r[1] !== '');
+    }
+    const searchText = (a) => [a.rule_name, a.source, a.alert_id, (a.mitre_techniques || []).join(' '),
+        evidence(a).map(r => r[1]).join(' '), a.ai_summary, a.triage_notes].join(' ').toLowerCase();
+
+    // ------------------------------------------------------------------ filtering + grouping
+    function visibleAlerts() {
+        const term = $('search').value.trim().toLowerCase();
+        const src = $('f-source').value, tri = $('f-triage').value, ver = $('f-verdict').value;
+        const showSup = $('f-suppressed').checked, showSim = $('f-sim').checked;
+        return [...alerts.values()].filter(a => {
+            if (a.suppressed_by && !showSup) return false;
+            if (a.source === 'offensive-engine' && !showSim) return false;
+            if (!sevFilter.has(sevOf(a))) return false;
+            if (src && a.source !== src) return false;
+            if (tri === 'open' && !['new', 'investigating'].includes(a.triage_status)) return false;
+            if (tri && tri !== 'open' && a.triage_status !== tri) return false;
+            if (ver === 'none' && a.ai_verdict) return false;
+            if (ver && ver !== 'none' && a.ai_verdict !== ver) return false;
+            if (term && !searchText(a).includes(term)) return false;
+            return true;
+        });
+    }
+    const groupKey = (a) => `${a.source}|${(a.payload?.rule?.id) || (a.payload?.alert?.signature_id) || ''}|${a.rule_name}`;
+
+    function buildGroups(list) {
+        const groups = new Map();
+        for (const a of list) {
+            const k = $('f-group').checked ? groupKey(a) : a.alert_id;
+            if (!groups.has(k)) groups.set(k, { key: k, items: [] });
+            groups.get(k).items.push(a);
+        }
+        for (const g of groups.values()) {
+            g.items.sort((x, y) => Date.parse(y.received_at) - Date.parse(x.received_at));
+            g.latest = g.items[0];
+            g.maxSev = Math.max(...g.items.map(a => SEV_RANK[sevOf(a)] ?? 0));
+        }
+        const mode = $('f-sort').value;
+        return [...groups.values()].sort((a, b) => {
+            if (mode === 'severity' && b.maxSev !== a.maxSev) return b.maxSev - a.maxSev;
+            if (mode === 'count' && b.items.length !== a.items.length) return b.items.length - a.items.length;
+            return Date.parse(b.latest.received_at) - Date.parse(a.latest.received_at);
+        });
+    }
+
+    // ------------------------------------------------------------------ rendering
+    function scheduleRender() {
+        if (renderQueued) return;
+        renderQueued = true;
+        requestAnimationFrame(() => { renderQueued = false; render(); });
+    }
+
+    function aiBadge(a) {
+        if (a.suppressed_by) return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-slate-100 text-slate-500 border-slate-300" title="${esc(a.suppressed_by)}">Suppressed</span>`;
+        if (a.ai_status === 'skipped') return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-slate-100 text-slate-600 border-slate-300">Simulation</span>`;
+        if (a.ai_verdict === 'TRUE_POSITIVE') return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-red-50 text-red-700 border-red-300">AI: true positive</span>`;
+        if (a.ai_verdict === 'BENIGN_FALSE_POSITIVE') return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-blue-50 text-blue-700 border-blue-300">AI: benign</span>`;
+        if (!a.ai_status || a.ai_status === 'pending') return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-slate-50 text-slate-400 border-slate-200">AI pending…</span>`;
+        return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-rose-50 text-rose-600 border-rose-200">AI ${esc(a.ai_status)}</span>`;
+    }
+    const triageBadge = (s) => `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold border ${TRIAGE_STYLE[s] || TRIAGE_STYLE.new}">${esc(TRIAGE_LABEL[s] || s)}</span>`;
+    const mitreBadges = (a) => (a.mitre_techniques || []).map(t =>
+        `<a href="https://attack.mitre.org/techniques/${esc(t.replace('.', '/'))}/" target="_blank" rel="noopener" data-action="link" class="bg-blue-50 text-blue-700 text-[11px] font-semibold px-2 py-0.5 rounded-full border border-blue-200 hover:bg-blue-100">${esc(t)}</a>`).join('');
+
+    function render() {
+        const list = visibleAlerts();
+        const groups = buildGroups(list);
+        lastGroups = groups;
+        $('result-count').textContent = `${list.length} alert(s) in ${groups.length} ${$('f-group').checked ? 'group(s)' : 'card(s)'}` +
+            (alerts.size ? ` · ${alerts.size} loaded` : '');
+        const container = $('alerts');
+        const loading = $('loading');
+        const html = groups.slice(0, MAX_RENDER).map((g, i) => renderGroup(g, i)).join('') +
+            (groups.length > MAX_RENDER ? `<div class="text-xs text-slate-400 p-2">Showing the first ${MAX_RENDER}. Narrow the filters to see more.</div>` : '') +
+            (!groups.length && !loading ? `<div class="text-sm text-slate-400 p-6 text-center">No alerts match the current filters.</div>` : '');
+        container.innerHTML = (loading ? loading.outerHTML : '') + html;
+        if (drawerId) renderDrawer(false);
+    }
+
+    function renderGroup(g, gi) {
+        const a = g.latest, n = g.items.length, sev = Object.keys(SEV_RANK).find(k => SEV_RANK[k] === g.maxSev) || 'info';
+        const open = expanded.has(g.key);
+        const counts = {};
+        g.items.forEach(x => counts[x.triage_status] = (counts[x.triage_status] || 0) + 1);
+        const triageSummary = Object.entries(counts).map(([s, c]) => `${triageBadge(s)}${n > 1 ? `<span class="text-[11px] text-slate-400 -ml-0.5">×${c}</span>` : ''}`).join(' ');
+        const first = g.items[n - 1];
+        return `
+        <div class="bg-white rounded-xl border ${a.suppressed_by ? 'border-dashed border-slate-300 opacity-70' : 'border-slate-200'} shadow-sm hover:shadow transition">
+            <div class="p-3.5 cursor-pointer" data-action="${n > 1 ? 'toggle' : 'open'}" data-gi="${gi}" data-id="${esc(a.alert_id)}">
+                <div class="flex justify-between items-start gap-3">
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-2 mb-1 flex-wrap">
+                            <span class="${SEV_BG[sev]} text-white text-[11px] px-2 py-0.5 rounded font-bold uppercase">${esc(sev)}</span>
+                            <span class="font-mono text-slate-500 text-xs font-semibold">${esc(a.source)}</span>
+                            ${n > 1 ? `<span class="bg-slate-800 text-white text-[11px] px-2 py-0.5 rounded-full font-bold">×${n}</span>` : ''}
+                            <span class="text-xs text-slate-400" title="${esc(fmtTime(a.received_at))}">${n > 1 ? `first ${esc(ago(first.received_at))} · last ` : ''}${esc(ago(a.received_at))}</span>
+                        </div>
+                        <h3 class="text-[15px] font-bold text-slate-900 leading-snug">${esc(a.rule_name)}</h3>
+                        <div class="flex gap-1.5 mt-1.5 flex-wrap items-center">${mitreBadges(a)}</div>
+                    </div>
+                    <div class="flex flex-col items-end gap-1 shrink-0">${aiBadge(a)}<div class="flex gap-1 flex-wrap justify-end">${triageSummary}</div></div>
+                </div>
+                ${a.ai_summary && !a.suppressed_by ? `<p class="text-slate-600 text-[13px] mt-2 border-l-2 border-blue-400 pl-2.5 leading-relaxed line-clamp-2">${esc(a.ai_summary)}</p>` : ''}
+                ${n > 1 ? `<div class="text-[11px] text-blue-600 font-semibold mt-1.5">${open ? '▾ Hide' : '▸ Show'} ${n} alerts</div>` : ''}
+            </div>
+            ${open ? `
+            <div class="border-t border-slate-100 px-3.5 py-2 bg-slate-50/60 rounded-b-xl">
+                <div class="flex flex-wrap gap-2 items-center mb-2 text-[11px]">
+                    <span class="font-bold text-slate-500 uppercase">Triage all ${n}:</span>
+                    <button data-action="bulk" data-gi="${gi}" data-status="investigating" class="px-2 py-1 rounded border bg-amber-50 border-amber-300 text-amber-800 font-semibold">Investigating</button>
+                    <button data-action="bulk" data-gi="${gi}" data-status="true_positive" class="px-2 py-1 rounded border bg-red-50 border-red-300 text-red-800 font-semibold">True positive</button>
+                    <button data-action="bulk" data-gi="${gi}" data-status="false_positive" class="px-2 py-1 rounded border bg-emerald-50 border-emerald-300 text-emerald-800 font-semibold">False positive</button>
+                    <button data-action="bulk" data-gi="${gi}" data-status="closed" class="px-2 py-1 rounded border bg-slate-100 border-slate-300 text-slate-700 font-semibold">Close</button>
+                </div>
+                <div class="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+                ${g.items.slice(0, 200).map(x => `
+                    <div class="py-1.5 flex justify-between items-center gap-2 cursor-pointer hover:bg-white rounded px-1" data-action="open" data-id="${esc(x.alert_id)}">
+                        <span class="text-xs font-mono text-slate-500 shrink-0">${esc(fmtTime(x.received_at))}</span>
+                        <span class="text-xs text-slate-600 truncate flex-1">${esc((evidence(x).find(r => ['Command line', 'Flow', 'File', 'Full log', 'Command'].includes(r[0])) || ['', ''])[1])}</span>
+                        <span class="shrink-0">${triageBadge(x.triage_status)}</span>
+                    </div>`).join('')}
+                ${n > 200 ? `<div class="text-[11px] text-slate-400 py-1">+${n - 200} more</div>` : ''}
+                </div>
+            </div>` : ''}
+        </div>`;
+    }
+
+    function toggleGroup(gi) {
+        const g = lastGroups[gi]; if (!g) return;
+        expanded.has(g.key) ? expanded.delete(g.key) : expanded.add(g.key);
+        render();
+    }
+
+    // ------------------------------------------------------------------ triage
+    function sendTriage(ids, status, notes) {
+        if (!ws || ws.readyState !== 1) { alert('Not connected to the defensive server.'); return; }
+        ws.send(JSON.stringify({ type: 'TRIAGE_UPDATE', alert_ids: ids, status, notes }));
+    }
+    function bulkTriage(gi, status) {
+        const g = lastGroups[gi]; if (!g) return;
+        const ids = g.items.map(a => a.alert_id);
+        const notes = prompt(`Set ${ids.length} alert(s) to "${TRIAGE_LABEL[status]}". Notes (why?):`, '');
+        if (notes === null) return;
+        for (let i = 0; i < ids.length; i += 1000) sendTriage(ids.slice(i, i + 1000), status, notes);  // server cap: 1000 per update
+    }
+
+    // ------------------------------------------------------------------ drawer
+    let drawerDirty = false;   // analyst has unsaved status/notes in the drawer
+    function openDrawer(id) {
+        if (drawerDirty && id !== drawerId && !confirm('Discard your unsaved triage notes?')) return;
+        drawerDirty = false; drawerId = id; renderDrawer(true); $('drawer').classList.remove('closed');
+    }
+    function closeDrawer() {
+        if (drawerDirty && !confirm('Discard your unsaved triage notes?')) return;
+        drawerDirty = false; drawerId = null; $('drawer').classList.add('closed');
+    }
+
+    function renderDrawer(full) {
+        const a = alerts.get(drawerId); if (!a) return;
+        const sev = sevOf(a);
+        $('d-meta').textContent = `${a.alert_id} · ${fmtTime(a.received_at)}`;
+        $('d-title').textContent = a.rule_name;
+        $('d-badges').innerHTML = `<span class="${SEV_BG[sev]} text-white text-[11px] px-2 py-0.5 rounded font-bold uppercase">${esc(sev)}</span>
+            <span class="text-[11px] font-mono font-semibold text-slate-500 px-1">${esc(a.source)}</span>${mitreBadges(a)} ${aiBadge(a)} ${triageBadge(a.triage_status)}`;
+        const notesEl = $('d-notes');
+        if (!full && notesEl) {
+            // Live update without clobbering what the analyst is typing
+            $('d-ai').innerHTML = aiSection(a);
+            if (drawerDirty) {
+                $('d-triage-meta').textContent = 'Unsaved changes';   // never overwrite what the analyst is editing
+            } else {
+                $('d-triage-meta').textContent = a.triage_updated_at ? `Last updated ${fmtTime(a.triage_updated_at)}` : 'Not triaged yet';
+                $('d-status').value = a.triage_status; notesEl.value = a.triage_notes || '';
+            }
+            return;
+        }
+        const ev = evidence(a);
+        $('d-body').innerHTML = `
+            ${a.suppressed_by ? `<div class="p-3 rounded-lg bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-600"><b>Suppressed</b> by <code>${esc(a.suppressed_by)}</code> in rules/suppressions.yml. Stored as evidence, not sent to AI triage.</div>` : ''}
+            <section>
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Evidence</h3>
+                <dl class="grid grid-cols-[120px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
+                    ${ev.map(([k, v]) => `<dt class="text-slate-500 font-semibold">${esc(k)}</dt><dd class="font-mono text-slate-800 break-all">${esc(v)}</dd>`).join('') || '<dd class="text-slate-400">No structured fields for this source.</dd>'}
+                </dl>
+            </section>
+            <section id="d-ai">${aiSection(a)}</section>
+            <section class="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Analyst triage</h3>
+                <div class="flex gap-2 items-center mb-2">
+                    <select id="d-status" class="border border-slate-300 rounded-md px-2 py-1.5 text-sm bg-white">
+                        ${Object.entries(TRIAGE_LABEL).map(([k, v]) => `<option value="${k}" ${k === a.triage_status ? 'selected' : ''}>${v}</option>`).join('')}
+                    </select>
+                    <button data-action="save" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-md">Save</button>
+                    <span id="d-triage-meta" class="text-[11px] text-slate-400">${a.triage_updated_at ? `Last updated ${esc(fmtTime(a.triage_updated_at))}` : 'Not triaged yet'}</span>
+                </div>
+                <textarea id="d-notes" rows="4" placeholder="What did you check? What's the verdict and why? (e.g. process, parent, user, is this expected?)" class="w-full border border-slate-300 rounded-md p-2 text-sm">${esc(a.triage_notes || '')}</textarea>
+            </section>
+            <details class="text-xs"><summary class="cursor-pointer font-bold uppercase tracking-wider text-slate-500">Raw JSON</summary>
+                <div class="flex justify-end mt-1"><button data-action="copy" class="text-[11px] text-blue-600 font-semibold">Copy</button></div>
+                <pre class="bg-slate-900 text-slate-100 p-3 rounded-lg mt-1 text-[11px] leading-relaxed">${esc(JSON.stringify(a.payload, null, 2))}</pre>
+            </details>`;
+    }
+    function aiSection(a) {
+        if (a.suppressed_by || a.ai_status === 'skipped') return '';
+        const conf = Math.round(100 * (a.ai_confidence || 0));
+        return `<h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">AI triage (local LLM)</h3>
+            <div class="flex items-center gap-2 mb-1.5">${aiBadge(a)}<span class="text-[11px] text-slate-500">confidence ${conf}%</span></div>
+            <p class="text-[13px] text-slate-700 leading-relaxed border-l-2 border-blue-400 pl-2.5">${esc(a.ai_summary || 'Waiting for the AI…')}</p>
+            <p class="text-[11px] text-slate-400 mt-1">The AI is a second opinion. Your verdict below is what counts; the header tracks how often you agree.</p>`;
+    }
+    function saveTriage() { sendTriage([drawerId], $('d-status').value, $('d-notes').value); drawerDirty = false; }
+
+    // ------------------------------------------------------------------ wiring
+    // No inline onclick handlers: alert data (rule names, file paths, command lines) can be
+    // attacker-controlled, so actions are dispatched from data attributes only.
+    function onAction(e) {
+        const el = e.target.closest('[data-action]'); if (!el) return;
+        const act = el.dataset.action;
+        if (act === 'link') { e.stopPropagation(); return; }   // let MITRE links open normally
+        e.preventDefault(); e.stopPropagation();
+        if (act === 'toggle') toggleGroup(Number(el.dataset.gi));
+        else if (act === 'open') openDrawer(el.dataset.id);
+        else if (act === 'bulk') bulkTriage(Number(el.dataset.gi), el.dataset.status);
+        else if (act === 'save') saveTriage();
+        else if (act === 'copy') navigator.clipboard.writeText(JSON.stringify(alerts.get(drawerId)?.payload, null, 2));
+    }
+    $('alerts').addEventListener('click', onAction);
+    ['input', 'change'].forEach(ev => $('drawer').addEventListener(ev, e => {
+        if (e.target.id === 'd-notes' || e.target.id === 'd-status') { drawerDirty = true; $('d-triage-meta').textContent = 'Unsaved changes'; }
+    }));
+    $('drawer').addEventListener('click', onAction);
+    $('d-close').addEventListener('click', closeDrawer);
+    document.querySelectorAll('.sev-chip').forEach(btn => btn.addEventListener('click', () => {
+        const s = btn.dataset.sev;
+        sevFilter.has(s) ? sevFilter.delete(s) : sevFilter.add(s);
+        btn.classList.toggle('chip-off', !sevFilter.has(s));
+        render();
+    }));
+    ['f-source', 'f-triage', 'f-verdict', 'f-sort', 'f-group', 'f-sim', 'f-suppressed'].forEach(id => $(id).addEventListener('change', render));
+    $('search').addEventListener('input', scheduleRender);
+    $('search-domains').addEventListener('input', () => filterNet('search-domains', 'live-domains'));
+    $('search-ips').addEventListener('input', () => filterNet('search-ips', 'live-ips'));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+    setInterval(scheduleRender, 30000);  // keep the "x minutes ago" labels fresh
+
+    connect();
+    </script>
+</body>
+</html>

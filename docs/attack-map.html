@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ATT&CK Coverage Map</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .col { min-width: 158px; width: 158px; }
+        #drawer { transition: transform .2s ease; }
+        #drawer.closed { transform: translateX(105%); }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans p-5 h-screen flex flex-col overflow-hidden">
+    <header class="mb-3 border-b border-slate-200 bg-white p-4 rounded-xl shadow-sm flex justify-between items-center shrink-0">
+        <div>
+            <h1 class="text-2xl font-black tracking-tight text-slate-800">MITRE ATT&amp;CK Coverage Map</h1>
+            <p id="sub" class="text-xs font-semibold text-slate-500 uppercase tracking-wider mt-0.5">Enterprise matrix · what this host can exercise and detect</p>
+        </div>
+        <div class="flex items-center gap-4 text-xs">
+            <a href="offensive.html" class="font-semibold text-red-600 hover:underline">Offensive HUD</a>
+            <a href="validation.html" class="font-semibold text-orange-600 hover:underline">Validation HUD</a>
+            <a href="dashboard.html" class="font-semibold text-blue-600 hover:underline">SOC dashboard</a>
+            <span id="status" class="px-3 py-1.5 rounded-full font-bold bg-amber-100 text-amber-700 border border-amber-300">Loading…</span>
+        </div>
+    </header>
+
+    <!-- Summary -->
+    <section class="grid grid-cols-6 gap-3 mb-3 shrink-0" id="summary">
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Runnable here</div><div id="s-runnable" class="text-2xl font-black text-sky-600">–</div><div id="s-runnable-sub" class="text-[11px] text-slate-400">of Linux techniques</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Detected</div><div id="s-detected" class="text-2xl font-black text-emerald-600">–</div><div class="text-[11px] text-slate-400">validated detections</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Kept undetected</div><div id="s-kept" class="text-2xl font-black text-violet-600">–</div><div class="text-[11px] text-slate-400">accepted gaps</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Linux, not built</div><div id="s-gap" class="text-2xl font-black text-amber-600">–</div><div class="text-[11px] text-slate-400">candidates to add</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Needs lab VMs</div><div id="s-vm" class="text-2xl font-black text-slate-500">–</div><div class="text-[11px] text-slate-400">Windows / AD / cloud…</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Coverage bar</div><div class="mt-2 h-4 rounded-full overflow-hidden flex bg-slate-100" id="s-bar"></div><div id="s-bar-n" class="text-[11px] text-slate-400 mt-1"></div></div>
+    </section>
+
+    <!-- Controls -->
+    <section class="flex flex-wrap items-center gap-3 mb-3 bg-white rounded-xl border border-slate-200 p-2.5 shadow-sm shrink-0 text-xs">
+        <input id="search" placeholder="Search technique id or name…" class="border border-slate-300 rounded-md px-3 py-1.5 w-64 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <label class="flex items-center gap-1.5"><input type="checkbox" id="f-linux" checked> Linux-relevant only</label>
+        <label class="flex items-center gap-1.5"><input type="checkbox" id="f-subs"> Show sub-techniques</label>
+        <label class="flex items-center gap-1.5"><input type="checkbox" id="f-coveredonly"> Only what I run</label>
+        <span class="mx-1 h-5 w-px bg-slate-200"></span>
+        <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-500 inline-block"></span>detected</span>
+        <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-sky-500 inline-block"></span>runnable</span>
+        <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-violet-500 inline-block"></span>kept undetected</span>
+        <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-400 inline-block"></span>Linux gap</span>
+        <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-slate-300 inline-block"></span>needs a VM</span>
+        <span id="count" class="ml-auto text-slate-500 font-semibold"></span>
+    </section>
+
+    <!-- Matrix -->
+    <div class="flex-1 overflow-auto bg-white rounded-xl border border-slate-200 shadow-sm p-3">
+        <div id="matrix" class="flex gap-2 items-start"><div class="text-sm text-slate-400 p-4">Loading the ATT&amp;CK matrix…</div></div>
+    </div>
+
+    <!-- Detail drawer -->
+    <aside id="drawer" class="closed fixed top-0 right-0 h-full w-[560px] max-w-full bg-white shadow-2xl border-l border-slate-200 flex flex-col z-50">
+        <div class="p-4 border-b border-slate-200 bg-slate-50 flex justify-between items-start gap-3">
+            <div class="min-w-0">
+                <div id="d-id" class="font-mono text-xs text-slate-500"></div>
+                <h2 id="d-name" class="text-lg font-black text-slate-900 leading-snug"></h2>
+                <div id="d-badges" class="flex flex-wrap gap-1.5 mt-1.5"></div>
+            </div>
+            <button id="d-close" class="text-slate-400 hover:text-slate-800 text-2xl leading-none px-2">&times;</button>
+        </div>
+        <div id="d-body" class="flex-1 overflow-y-auto p-4 space-y-4 text-sm"></div>
+    </aside>
+
+    <script>
+    const OFF_API = 'http://127.0.0.1:8081', VAL_API = 'http://127.0.0.1:8082';
+    const STATUS = {
+        detected:  ['bg-emerald-50 border-emerald-400', 'bg-emerald-500', 'Detected'],
+        runnable:  ['bg-sky-50 border-sky-400', 'bg-sky-500', 'Runnable (in your catalog)'],
+        kept:      ['bg-violet-50 border-violet-400', 'bg-violet-500', 'Kept undetected'],
+        linux_gap: ['bg-amber-50 border-amber-300', 'bg-amber-400', 'Linux technique, not built yet'],
+        needs_vm:  ['bg-slate-50 border-slate-200 opacity-70', 'bg-slate-300', 'Needs a non-Linux platform (lab VM)'],
+    };
+    const RANK = { detected: 4, runnable: 3, kept: 3, linux_gap: 1, needs_vm: 0 };
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    let MATRIX = null, cover = {}, byId = {}, bySubParent = {};
+
+    async function load() {
+        try {
+            MATRIX = await (await fetch('attack_matrix.json')).json();
+        } catch (e) {
+            $('matrix').innerHTML = '<div class="text-rose-700 p-4">Could not load attack_matrix.json.</div>';
+            return;
+        }
+        byId = Object.fromEntries(MATRIX.techniques.map(t => [t.id, t]));
+        bySubParent = {};
+        for (const t of MATRIX.techniques) if (t.is_sub) (bySubParent[t.parent] ||= []).push(t);
+        $('sub').textContent = `Enterprise ATT&CK · ${MATRIX.techniques.filter(t => !t.is_sub).length} techniques · ${MATRIX.tactics.length} tactics · what this host can exercise and detect`;
+        await loadCoverage();
+        render();
+        setInterval(loadCoverage, 5000);
+    }
+
+    // Live coverage from the offensive catalog + validation report
+    async function loadCoverage() {
+        const next = {};
+        try {
+            const techs = (await (await fetch(`${OFF_API}/api/techniques`)).json()).techniques || [];
+            for (const t of techs) next[t.id] = { runnable: true, kept: !!t.kept_undetected, detected: false };
+            $('status').className = 'px-3 py-1.5 rounded-full font-bold bg-emerald-100 text-emerald-700 border border-emerald-300';
+            $('status').textContent = 'Live';
+        } catch (e) {
+            $('status').className = 'px-3 py-1.5 rounded-full font-bold bg-rose-100 text-rose-700 border border-rose-300';
+            $('status').textContent = 'Offensive API offline';
+        }
+        try {
+            const r = (await (await fetch(`${VAL_API}/api/data?_ts=${Date.now()}`, { cache: 'no-store' })).json()).report || {};
+            for (const x of [...(r.results || []), ...(r.kept || [])]) {
+                next[x.technique_id] = next[x.technique_id] || { runnable: true, kept: false, detected: false };
+                next[x.technique_id].detected = !!x.detected;
+                if (x.evidence) next[x.technique_id].evidence = x.evidence;
+            }
+        } catch (e) { /* validation API optional */ }
+        const changed = JSON.stringify(next) !== JSON.stringify(cover);
+        cover = next;
+        if (changed && MATRIX) render();
+    }
+
+    // Status for one technique id (own coverage only)
+    function ownStatus(id) {
+        const c = cover[id];
+        if (c) return c.detected ? 'detected' : c.kept ? 'kept' : 'runnable';
+        const t = byId[id];
+        if (t && t.platforms.includes('Linux')) return 'linux_gap';
+        return 'needs_vm';
+    }
+    // Rolled-up status for a top-level technique (best of itself + its sub-techniques)
+    function rollup(top) {
+        let best = ownStatus(top.id);
+        for (const s of bySubParent[top.id] || []) {
+            const st = ownStatus(s.id);
+            if (RANK[st] > RANK[best]) best = st;
+        }
+        return best;
+    }
+
+    function render() {
+        const term = $('search').value.trim().toLowerCase();
+        const linuxOnly = $('f-linux').checked, showSubs = $('f-subs').checked, coveredOnly = $('f-coveredonly').checked;
+        const counts = { detected: 0, runnable: 0, kept: 0, linux_gap: 0, needs_vm: 0 };
+        const linuxTop = MATRIX.techniques.filter(t => !t.is_sub && t.platforms.includes('Linux'));
+        for (const t of linuxTop) counts[rollup(t)]++;
+
+        // summary
+        const runnableN = counts.detected + counts.runnable + counts.kept;
+        $('s-runnable').textContent = runnableN;
+        $('s-runnable-sub').textContent = `of ${linuxTop.length} Linux techniques`;
+        $('s-detected').textContent = counts.detected;
+        $('s-kept').textContent = counts.kept;
+        $('s-gap').textContent = counts.linux_gap;
+        $('s-vm').textContent = MATRIX.techniques.filter(t => !t.is_sub && !t.platforms.includes('Linux')).length;
+        const bar = [['detected', counts.detected], ['runnable', counts.runnable], ['kept', counts.kept], ['linux_gap', counts.linux_gap]];
+        $('s-bar').innerHTML = bar.map(([k, n]) => n ? `<div class="${STATUS[k][1]}" style="width:${100 * n / linuxTop.length}%" title="${STATUS[k][2]}: ${n}"></div>` : '').join('');
+        $('s-bar-n').textContent = `${Math.round(100 * runnableN / linuxTop.length)}% of Linux techniques exercised`;
+
+        // grid
+        let shown = 0;
+        const cols = MATRIX.tactics.map(tac => {
+            let techs = MATRIX.techniques.filter(t => !t.is_sub && t.tactics.includes(tac.shortname));
+            if (linuxOnly) techs = techs.filter(t => t.platforms.includes('Linux'));
+            techs.sort((a, b) => (RANK[rollup(b)] - RANK[rollup(a)]) || a.id.localeCompare(b.id));
+            const cells = techs.map(t => {
+                const st = rollup(t), own = ownStatus(t.id);
+                const subs = (bySubParent[t.id] || []);
+                const matched = !term || t.id.toLowerCase().includes(term) || t.name.toLowerCase().includes(term)
+                    || subs.some(s => s.id.toLowerCase().includes(term) || s.name.toLowerCase().includes(term));
+                if (coveredOnly && !['detected', 'runnable', 'kept'].includes(st)) return '';
+                if (!matched) return '';
+                shown++;
+                const coveredSubs = subs.filter(s => cover[s.id]).length;
+                const subBadge = subs.length ? `<span class="text-[9px] ${coveredSubs ? 'text-sky-700 bg-sky-100' : 'text-slate-500 bg-slate-100'} rounded px-1 ml-1">${coveredSubs ? coveredSubs + '/' : ''}${subs.length} sub</span>` : '';
+                const subCells = showSubs ? subs.filter(s => !linuxOnly || s.platforms.includes('Linux')).map(s => {
+                    const sst = ownStatus(s.id);
+                    return `<div data-tid="${esc(s.id)}" class="ml-2 mt-0.5 cursor-pointer rounded border-l-2 ${STATUS[sst][0]} px-1.5 py-0.5">
+                        <span class="font-mono text-[9.5px] text-slate-600">${esc(s.id)}</span> <span class="text-[9.5px] text-slate-700">${esc(s.name)}</span></div>`;
+                }).join('') : '';
+                return `<div data-tid="${esc(t.id)}" class="cursor-pointer rounded-md border-l-4 ${STATUS[st][0]} px-2 py-1 hover:shadow transition">
+                        <div class="font-mono text-[10px] font-bold text-slate-700">${esc(t.id)}${subBadge}</div>
+                        <div class="text-[11px] leading-tight text-slate-800">${esc(t.name)}</div>
+                    </div>${subCells}`;
+            }).join('');
+            const colCounts = techs.reduce((a, t) => { a[rollup(t)] = (a[rollup(t)] || 0) + 1; return a; }, {});
+            const runCol = (colCounts.detected || 0) + (colCounts.runnable || 0) + (colCounts.kept || 0);
+            return `<div class="col flex flex-col gap-1">
+                <div class="sticky top-0 bg-white pb-1">
+                    <div class="text-[11px] font-black uppercase tracking-wide text-slate-700 bg-slate-100 rounded-md px-2 py-1.5 text-center leading-tight">${esc(tac.name)}</div>
+                    <div class="text-[10px] text-center text-slate-400 mt-0.5">${runCol}/${techs.length} run</div>
+                </div>
+                ${cells || '<div class="text-[10px] text-slate-300 text-center py-2">—</div>'}
+            </div>`;
+        }).join('');
+        $('matrix').innerHTML = cols;
+        $('count').textContent = `${shown} technique cell(s) shown`;
+    }
+
+    // drawer
+    function openDrawer(id) {
+        const t = byId[id]; if (!t) return;
+        const st = t.is_sub ? ownStatus(id) : rollup(t), own = ownStatus(id), c = cover[id];
+        $('d-id').textContent = id + (t.is_sub ? ` · sub-technique of ${t.parent}` : '');
+        $('d-name').textContent = t.name;
+        const linux = t.platforms.includes('Linux');
+        $('d-badges').innerHTML =
+            `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold text-white ${STATUS[st][1]}">${STATUS[st][2]}</span>` +
+            (linux ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-teal-100 text-teal-800 border border-teal-300">Linux</span>'
+                   : '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-300">Needs a lab VM</span>');
+        const subs = bySubParent[id] || [];
+        $('d-body').innerHTML = `
+            <section>
+                <div class="text-xs font-bold uppercase text-slate-500 mb-1">Tactics</div>
+                <div class="text-sm">${t.tactics.map(s => esc((MATRIX.tactics.find(x => x.shortname === s) || {}).name || s)).join(', ')}</div>
+            </section>
+            <section>
+                <div class="text-xs font-bold uppercase text-slate-500 mb-1">Platforms</div>
+                <div class="text-sm">${t.platforms.map(esc).join(' · ') || '—'}</div>
+            </section>
+            ${c ? `<section class="p-3 rounded-lg ${c.detected ? 'bg-emerald-50 border border-emerald-200' : c.kept ? 'bg-violet-50 border border-violet-200' : 'bg-sky-50 border border-sky-200'}">
+                <div class="text-xs font-bold uppercase text-slate-500 mb-1">On this platform</div>
+                <div class="text-sm">In your offensive catalog${c.kept ? ', kept undetected on purpose' : ''}.
+                ${c.detected ? `Detected${c.evidence ? ` by ${esc(c.evidence.source)}: ${esc(c.evidence.rule_name)} (+${esc(c.evidence.delay_seconds)}s)` : ''}.` : c.kept ? '' : ' Not yet confirmed detected — run it and the gap analysis.'}</div>
+            </section>`
+            : linux ? `<section class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-sm">
+                Linux-relevant, but not in your offensive catalog yet. A good candidate to add as a safe emulation test.</section>`
+            : `<section class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-sm">
+                This technique targets ${esc(t.platforms.join(', '))}. It needs a matching VM from your lab plan (e.g. a Windows workstation or domain controller) before you can emulate it here.</section>`}
+            ${subs.length ? `<section>
+                <div class="text-xs font-bold uppercase text-slate-500 mb-1.5">Sub-techniques (${subs.length})</div>
+                <div class="space-y-1">${subs.map(s => {
+                    const sc = cover[s.id], sst = ownStatus(s.id);
+                    return `<div data-tid="${esc(s.id)}" class="cursor-pointer flex items-center gap-2 p-1.5 rounded border-l-2 ${STATUS[sst][0]}">
+                        <span class="font-mono text-[11px] text-slate-600">${esc(s.id)}</span>
+                        <span class="text-[12px] text-slate-800 flex-1">${esc(s.name)}</span>
+                        ${sc ? `<span class="text-[10px] font-bold ${sc.detected ? 'text-emerald-700' : sc.kept ? 'text-violet-700' : 'text-sky-700'}">${sc.detected ? 'detected' : sc.kept ? 'kept' : 'runnable'}</span>` : s.platforms.includes('Linux') ? '<span class="text-[10px] text-amber-700">Linux gap</span>' : '<span class="text-[10px] text-slate-400">needs VM</span>'}
+                    </div>`;
+                }).join('')}</div></section>` : ''}
+            <a href="https://attack.mitre.org/techniques/${esc(id.replace('.', '/'))}/" target="_blank" rel="noopener" class="inline-block text-sm font-semibold text-blue-600 hover:underline">Open on attack.mitre.org →</a>`;
+        $('drawer').classList.remove('closed');
+    }
+
+    $('matrix').addEventListener('click', e => { const c = e.target.closest('[data-tid]'); if (c) openDrawer(c.dataset.tid); });
+    $('d-body').addEventListener('click', e => { const c = e.target.closest('[data-tid]'); if (c) openDrawer(c.dataset.tid); });
+    $('d-close').addEventListener('click', () => $('drawer').classList.add('closed'));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') $('drawer').classList.add('closed'); });
+    ['search', 'f-linux', 'f-subs', 'f-coveredonly'].forEach(id => $(id).addEventListener('input', render));
+
+    load();
+    </script>
+</body>
+</html>

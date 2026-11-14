@@ -1,0 +1,193 @@
+"""Minimal client for the local Wazuh manager API (https://127.0.0.1:55000).
+
+Used to test rules with Wazuh's own engine (logtest), upload rule files and restart
+the manager. Credentials come from env vars WAZUH_API_USER / WAZUH_API_PASSWORD, or
+from wazuh-docker/single-node/WAZUH_CREDENTIALS.txt (the wazuh-wui line).
+"""
+
+import base64
+import json
+import os
+import re
+import ssl
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+API_URL = os.getenv("WAZUH_API_URL", "https://127.0.0.1:55000")
+CREDENTIALS_FILE = Path(__file__).resolve().parent.parent / "wazuh-docker/single-node/WAZUH_CREDENTIALS.txt"
+
+# The manager uses a self-signed certificate and only listens on 127.0.0.1.
+_SSL = ssl.create_default_context()
+_SSL.check_hostname = False
+_SSL.verify_mode = ssl.CERT_NONE
+
+
+class WazuhAPIError(RuntimeError):
+    pass
+
+
+class WazuhUnreachable(WazuhAPIError):
+    """Connection refused, timeout, TLS error: the manager API didn't answer."""
+
+
+class WazuhNotFound(WazuhAPIError):
+    """The API answered, and the requested item (e.g. a rule file) doesn't exist."""
+
+
+def _network_error(e, what):
+    return WazuhUnreachable(f"{what}: {type(e).__name__}: {getattr(e, 'reason', e)}")
+
+
+def _credentials():
+    user = os.getenv("WAZUH_API_USER", "wazuh-wui")
+    password = os.getenv("WAZUH_API_PASSWORD")
+    if not password and CREDENTIALS_FILE.exists():
+        m = re.search(rf"user: {re.escape(user)}\s+password: (\S+)", CREDENTIALS_FILE.read_text())
+        password = m.group(1) if m else None
+    if not password:
+        raise WazuhAPIError(f"No Wazuh API password: set WAZUH_API_PASSWORD or check {CREDENTIALS_FILE}")
+    return user, password
+
+
+class WazuhAPI:
+    def __init__(self, url: str = API_URL, timeout: float = 30):
+        self.url = url.rstrip("/")
+        self.timeout = timeout
+        self._token = None
+        self._token_time = 0.0
+        self.last_messages = []
+
+    def _auth(self):
+        # Tokens last 900s by default; refresh a bit early.
+        if self._token and time.time() - self._token_time < 600:
+            return self._token
+        user, password = _credentials()
+        req = urllib.request.Request(f"{self.url}/security/user/authenticate?raw=true", method="POST")
+        req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode())
+        try:
+            with urllib.request.urlopen(req, context=_SSL, timeout=self.timeout) as r:
+                self._token = r.read().decode().strip()
+        except urllib.error.HTTPError as e:
+            raise WazuhAPIError(f"authentication failed: HTTP {e.code}") from e
+        except (urllib.error.URLError, OSError) as e:   # refused, timeout, TLS
+            raise _network_error(e, "authenticate") from e
+        self._token_time = time.time()
+        return self._token
+
+    def request(self, method: str, path: str, body=None, content_type="application/json", raw=False):
+        data = None
+        if body is not None:
+            data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        req = urllib.request.Request(f"{self.url}{path}", data=data, method=method)
+        req.add_header("Authorization", f"Bearer {self._auth()}")
+        if data is not None:
+            req.add_header("Content-Type", content_type)
+        try:
+            with urllib.request.urlopen(req, context=_SSL, timeout=self.timeout) as r:
+                payload = r.read().decode()
+        except urllib.error.HTTPError as e:
+            raise WazuhAPIError(f"{method} {path} -> HTTP {e.code}: {e.read().decode()[:300]}") from e
+        except (urllib.error.URLError, OSError) as e:   # refused, timeout, TLS
+            raise _network_error(e, f"{method} {path}") from e
+        if raw:
+            return payload
+        result = json.loads(payload)
+        if result.get("error") not in (0, None):
+            raise WazuhAPIError(f"{method} {path}: {json.dumps(result)[:400]}")
+        return result
+
+    # ---- logtest -----------------------------------------------------------------
+
+    def logtest(self, event: str, token: str = None, log_format: str = "audit",
+                location: str = "/var/log/audit/audit.log"):
+        """Runs one event through the manager's decoders and rules.
+
+        Returns (rule_dict_or_empty, token). Reuse the token to test frequency rules.
+        """
+        body = {"event": event, "log_format": log_format, "location": location}
+        if token:
+            body["token"] = token
+        data = self.request("PUT", "/logtest", body)["data"]
+        self.last_messages = data.get("messages", [])  # e.g. ruleset load errors
+        return data.get("output", {}).get("rule", {}), data.get("token")
+
+    def end_logtest_session(self, token: str):
+        try:
+            self.request("DELETE", f"/logtest/sessions/{token}")
+        except WazuhAPIError:
+            pass
+
+    # ---- rule files --------------------------------------------------------------
+
+    def get_rule_file(self, filename: str) -> str:
+        """Returns the file's XML. Raises WazuhNotFound if it doesn't exist.
+
+        Careful: for a missing file Wazuh answers HTTP 200 with a JSON error body
+        (code 1415), which raw mode would otherwise return as if it were the file.
+        """
+        payload = self.request("GET", f"/rules/files/{filename}?raw=true", raw=True)
+        if payload.lstrip().startswith("{"):
+            try:
+                body = json.loads(payload)
+            except json.JSONDecodeError:
+                return payload
+            failed = (body.get("data") or {}).get("failed_items") or []
+            if failed:
+                err = failed[0].get("error", {})
+                if err.get("code") == 1415:
+                    raise WazuhNotFound(f"rule file not found: {filename}")
+                raise WazuhAPIError(f"GET rule file {filename}: {err.get('message', body)}")
+        return payload
+
+    def put_rule_file(self, filename: str, xml: str):
+        return self.request("PUT", f"/rules/files/{filename}?overwrite=true", xml,
+                            content_type="application/octet-stream")
+
+    def delete_rule_file(self, filename: str):
+        return self.request("DELETE", f"/rules/files/{filename}")
+
+    # ---- manager -----------------------------------------------------------------
+
+    def restart_manager(self, wait: float = 120) -> bool:
+        self.request("PUT", "/manager/restart")
+        time.sleep(5)
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            try:
+                self._token = None
+                status = self.request("GET", "/manager/status")["data"]["affected_items"][0]
+                if status.get("wazuh-analysisd") == "running" and status.get("wazuh-remoted") == "running":
+                    return True
+            except Exception:
+                pass
+            time.sleep(3)
+        return False
+
+
+# ---- helpers for building test events ---------------------------------------------
+
+_seq = [int(time.time()) % 100000]
+
+
+def audit_execve_event(argv, exe=None, uid=1000, auid=4294967295, cwd="/home/analyst"):
+    """Builds an auditd SYSCALL+EXECVE+CWD event in the grouped form the agent sends.
+
+    Arguments containing spaces are hex-encoded, exactly like auditd does, so tests
+    reflect what Wazuh can and can't see.
+    """
+    _seq[0] += 1
+    ts, n = f"{int(time.time())}.000", _seq[0]
+    exe = exe or f"/usr/bin/{argv[0].split('/')[-1]}"
+    comm = exe.split("/")[-1][:15]
+
+    def enc(a):
+        return a.encode().hex().upper() if (" " in a or '"' in a) else f'"{a}"'
+
+    args = " ".join(f"a{i}={enc(a)}" for i, a in enumerate(argv))
+    return (f'type=SYSCALL msg=audit({ts}:{n}): arch=c000003e syscall=59 success=yes exit=0 a0=1 a1=2 a2=3 a3=0 '
+            f'items=2 ppid=1000 pid=2000 auid={auid} uid={uid} gid={uid} euid={uid} suid={uid} fsuid={uid} '
+            f'egid={uid} sgid={uid} fsgid={uid} tty=(none) ses=4294967295 comm="{comm}" exe="{exe}" '
+            f'key="audit-wazuh-c" type=EXECVE msg=audit({ts}:{n}): argc={len(argv)} {args} '
+            f'type=CWD msg=audit({ts}:{n}): cwd="{cwd}"')

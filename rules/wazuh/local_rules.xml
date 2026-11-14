@@ -1,0 +1,209 @@
+<!--
+  Purple team lab: Linux host detections (deployed to /var/ossec/etc/rules/local_rules.xml)
+
+  Telemetry: auditd execve events tagged key=audit-wazuh-c (see scripts/setup_auditd.sh).
+  Wazuh decodes them (decoder "auditd") and they reach built-in rule 80792 "Audit: Command".
+
+  Known telemetry limits (important when reading these rules):
+  - Wazuh 4.7 does not decode hex-encoded execve arguments. auditd hex-encodes any argument
+    containing a space or quote, e.g. the command string in `sh -c "cat /etc/shadow"`.
+    Those arguments are simply absent from audit.execve.aN, so rules key on the CHILD process
+    (`cat` with argument `/etc/shadow`), whose simple arguments stay readable.
+  - Shell builtins (echo, history -c, cd) don't call execve and are invisible.
+  - Only audit.execve.a0..a7 are decoded; later arguments only appear in full_log.
+
+  Rule IDs 100200-100299. Levels: 3 = low (context), 5-7 = medium, 8-11 = high, 12+ = critical.
+  Test any change with: scripts/test_wazuh_rules.py
+-->
+
+<!-- Silence the generic one-alert-per-process rule. Child rules below are still evaluated. -->
+<group name="audit,">
+  <rule id="80792" level="0" overwrite="yes">
+    <if_sid>80700</if_sid>
+    <list field="audit.key" lookup="match_key_value" check_value="command">etc/lists/audit-keys</list>
+    <description>Audit: Command: $(audit.exe).</description>
+    <group>audit_command,gdpr_IV_30.1.g,</group>
+  </rule>
+</group>
+
+<!-- ===================== Tuning (false-positive suppression) =====================
+     Each entry: what fired, why it is benign here, and how narrow the exclusion is. -->
+<group name="local,purple_tuning,">
+
+  <!-- FP: rootcheck 510 "owned by root and has written permissions to anyone" for files inside
+       container image layers (/var/lib/containerd, /var/lib/docker). Those are image contents,
+       not host files. 78 alerts in one scan on 2026-11-14. Host paths still alert.
+       Note: rootcheck events use an internal decoder, so logtest can't replay them;
+       verify with a real scan (scripts/wazuh_rules.py rootcheck). -->
+  <rule id="100190" level="0">
+    <if_sid>510</if_sid>
+    <field name="file" type="pcre2">^/var/lib/(containerd|docker)/</field>
+    <description>Tuned out: rootcheck finding inside a container image layer.</description>
+  </rule>
+
+  <!-- FP: rootcheck 510 "Trojaned version of file detected" for 28 core binaries (2026-11-14).
+       Cause: Ubuntu 26.04 ships uutils (Rust coreutils 0.8.0) instead of GNU coreutils; Wazuh's
+       string signatures (rootkit_trojans.txt) were written for GNU builds.
+       Evidence: dpkg verify of rust-coreutils, passwd and diffutils: every file matches the
+       package checksums. (No double hyphens allowed inside XML comments.) Only these exact paths are excluded; any other binary flagged still alerts.
+       Compensating control: syscheck (FIM) still alerts if any of these files change. -->
+  <rule id="100191" level="0">
+    <if_sid>510</if_sid>
+    <field name="title">^Trojaned version of file detected</field>
+    <field name="file" type="pcre2">^/(usr/)?bin/(ls|env|echo|chown|chmod|chgrp|cat|uname|date|passwd|chfn|chsh|diff|md5sum)$</field>
+    <description>Tuned out: rootcheck trojan signature false positive on a package-verified binary.</description>
+  </rule>
+
+  <!-- FP: dpkg 2904 "half configured" is a transitional state every package passes through
+       during apt upgrades (462 alerts in one upgrade). Kept: 2902 "New package installed",
+       which shows tool installs such as nmap. -->
+  <rule id="2904" level="0" overwrite="yes">
+    <if_sid>2900</if_sid>
+    <field name="dpkg_status">^status half-configured$</field>
+    <description>Dpkg (Debian Package) half configured (tuned to level 0: upgrade noise).</description>
+    <group>config_changed,</group>
+  </rule>
+
+</group>
+
+<group name="local,purple_lab,linux_host,">
+
+  <!-- ===================== Discovery (TA0007) ===================== -->
+
+  <rule id="100200" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(uname|hostnamectl|lsb_release)$</field>
+    <description>Discovery: system information command $(audit.exe) run by uid $(audit.uid)</description>
+    <mitre><id>T1082</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+
+  <rule id="100201" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(cat|head|tail|less|more)$</field>
+    <match type="pcre2">a\d+="(/etc/os-release|/usr/lib/os-release|/etc/issue|/etc/lsb-release|/proc/version)"</match>
+    <description>Discovery: OS version file read with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1082</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+
+  <rule id="100202" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(whoami|id|who|w|users|logname)$</field>
+    <description>Discovery: user/owner discovery command $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1033</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+
+  <!-- Single discovery commands are normal; a burst of them from one user looks like recon. -->
+  <rule id="100203" level="10" frequency="4" timeframe="60" ignore="120">
+    <if_matched_group>purple_discovery</if_matched_group>
+    <same_field>audit.uid</same_field>
+    <description>Discovery burst: 4+ host/user discovery commands within 60s by uid $(audit.uid)</description>
+    <mitre><id>T1082</id><id>T1033</id></mitre>
+    <group>purple_correlation,</group>
+  </rule>
+
+  <!-- ===================== Network Service Discovery ===================== -->
+
+  <rule id="100210" level="8">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(nmap|masscan|rustscan|zmap|naabu)$</field>
+    <description>Network scanner executed: $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1046</id></mitre>
+  </rule>
+
+  <rule id="100211" level="6">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(nc|ncat|netcat|nc\.openbsd|nc\.traditional)$</field>
+    <field name="audit.execve.a1" type="pcre2">^-[a-zA-Z]*z</field>
+    <description>Port scan with netcat (-z) by uid $(audit.uid)</description>
+    <mitre><id>T1046</id></mitre>
+  </rule>
+
+  <!-- ===================== Credential Access ===================== -->
+
+  <rule id="100220" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(grep|egrep|fgrep|rg|ag|ack)$</field>
+    <match type="pcre2">(?i)a\d+="[^"]*(password|passwd=|secret|credential|api_?key|private_?key|aws_access)</match>
+    <description>Credential hunting: $(audit.exe) searching for secrets by uid $(audit.uid)</description>
+    <mitre><id>T1552.001</id></mitre>
+    <group>purple_credential_search,</group>
+  </rule>
+
+  <rule id="100221" level="10">
+    <if_sid>100220</if_sid>
+    <match type="pcre2">a\d+="-[a-zA-Z]*[rR][a-zA-Z]*".*a\d+="/(etc|home|root|opt|var)?/?"</match>
+    <description>Credential hunting: recursive secret search across system directories by uid $(audit.uid)</description>
+    <mitre><id>T1552.001</id></mitre>
+  </rule>
+
+  <rule id="100230" level="10">
+    <if_sid>80792</if_sid>
+    <match type="pcre2">a\d+="(/etc/shadow|/etc/gshadow|/etc/security/opasswd)"</match>
+    <field name="audit.exe" type="pcre2" negate="yes">/(passwd|chage|chpasswd|vipw|pwck|grpck|unix_chkpwd|useradd|usermod|userdel)$</field>
+    <description>Credential access: $(audit.exe) accessed the password hash file by uid $(audit.uid)</description>
+    <mitre><id>T1003.008</id></mitre>
+  </rule>
+
+  <rule id="100231" level="12">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(unshadow|john|hashcat|mimipenguin)$</field>
+    <description>Credential dumping/cracking tool executed: $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1003.008</id><id>T1110.002</id></mitre>
+  </rule>
+
+  <!-- ===================== Persistence ===================== -->
+
+  <rule id="100240" level="8">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(useradd|adduser|newusers)$</field>
+    <description>Local account creation attempt with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1136.001</id></mitre>
+  </rule>
+
+  <!-- ===================== Defense Evasion ===================== -->
+
+  <rule id="100250" level="6">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/base64$</field>
+    <field name="audit.execve.a1" type="pcre2">^(-d|--decode|-di|-id)$</field>
+    <description>Encoded content decoded with base64 by uid $(audit.uid)</description>
+    <mitre><id>T1140</id></mitre>
+  </rule>
+
+  <rule id="100260" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/shred$</field>
+    <description>Secure file deletion with shred by uid $(audit.uid)</description>
+    <mitre><id>T1070.004</id></mitre>
+  </rule>
+
+  <rule id="100261" level="10">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(rm|shred|truncate|unlink)$</field>
+    <match type="pcre2">a\d+="[^"]*\.(bash|zsh|python|mysql|psql)_history"</match>
+    <description>Shell history deleted with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1070.003</id></mitre>
+  </rule>
+
+  <rule id="100262" level="10">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(rm|shred|truncate|unlink)$</field>
+    <match type="pcre2">a\d+="/var/log/</match>
+    <description>System log file deleted/truncated with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1070.002</id></mitre>
+  </rule>
+
+  <!-- ===================== Command and Control ===================== -->
+
+  <rule id="100270" level="8">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(wget|curl)$</field>
+    <match type="pcre2">a\d+="(-O|-o|--output-document=|--output=)?(/tmp|/dev/shm|/var/tmp)/</match>
+    <description>File downloaded to a temp directory with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1105</id></mitre>
+  </rule>
+
+</group>

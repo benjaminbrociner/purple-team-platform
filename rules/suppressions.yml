@@ -1,0 +1,62 @@
+# Platform suppression list (SOC dashboard)
+#
+# Alerts matching an entry are still STORED (evidence is never thrown away), but they
+# skip AI triage and are hidden on the SOC dashboard unless "Show suppressed" is on.
+#
+# Rules for adding an entry:
+#   1. Identify the cause first (process, host, user). Never suppress what you can't explain.
+#   2. Make it as narrow as the evidence allows (signature + host/port/URL, not just signature).
+#   3. Write down the evidence and the date. Review the list regularly.
+#
+# Check the impact of this file against stored alerts before relying on it:
+#     .venv/bin/python -m defensive.suppression
+#
+# Matching: `source` must equal the alert source. `signature_ids` (Suricata SID) /
+# `rule_ids` (Wazuh rule id) must contain the alert's id. `match` = all conditions must
+# hold, `match_any` = at least one. Conditions are regexes on dotted paths in the alert,
+# e.g. payload.dest_ip, payload.http.url.
+#
+# Sensor-side tuning (Wazuh rules set to level 0) lives in rules/wazuh/local_rules.xml.
+
+suppressions:
+
+  - id: tailscale-stun
+    source: Suricata
+    signature_ids: [2016149, 2016150]          # ET INFO STUN Binding Request / Response
+    match_any:
+      payload.src_port: '^41641$'
+      payload.dest_port: '^41641$'
+    reason: >
+      NAT traversal by Tailscale. Evidence: STUN responses target local port 41641,
+      which is the port tailscaled runs on (tailscaled --port=41641). 471 alerts before tuning.
+    added: 2026-11-14
+
+  - id: tailscale-connectivity-probe
+    source: Suricata
+    signature_ids: [2024897, 2060251]          # Go HTTP client user-agent (2 signatures)
+    match:
+      payload.http.url: '^/generate_204'
+    reason: >
+      Tailscale (written in Go) probing its relay servers with GET /generate_204 to detect
+      captive portals. Evidence: tailscaled is running; URL and Go-http-client UA match.
+      Other Go clients or other URLs still alert. 260 alerts before tuning.
+    added: 2026-11-14
+
+  - id: lan-printer-discovery
+    source: Suricata
+    signature_ids: [2056212]                   # ET INFO IPP Get-Printer-Attributes
+    match:
+      payload.dest_ip: '^192\.168\.1\.148$'
+      payload.dest_port: '^631$'
+    reason: >
+      CUPS asking the LAN printer at 192.168.1.50 for its attributes (normal printer
+      discovery). Only this printer is excluded. 85 alerts before tuning.
+    added: 2026-11-14
+
+  - id: discord-usage
+    source: Suricata
+    signature_ids: [2035463, 2035465, 2035466, 2060502, 2060503, 2060504, 2060505]
+    reason: >
+      Discord is used on this PC. These ET INFO signatures are inventory/policy markers
+      (DNS lookups and TLS SNI for discord domains), not attack indicators. ~150 alerts before tuning.
+    added: 2026-11-14

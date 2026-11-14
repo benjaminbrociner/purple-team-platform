@@ -1,0 +1,5 @@
+<!--
+  Rules adopted from AI drafts via the Validation HUD. Each block was tested in Wazuh before
+  deployment: fires on the technique's telemetry and its variants, silent on normal commands.
+  Remove a block from the HUD (or delete it here and run scripts/wazuh_rules.py deploy).
+-->
