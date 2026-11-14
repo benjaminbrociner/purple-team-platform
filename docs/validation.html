@@ -68,7 +68,7 @@
     <script>
     const API = 'http://127.0.0.1:8082';
     const POST_JSON = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' };
-    const TACTIC_ORDER = ['Discovery', 'Credential Access', 'Persistence', 'Defense Evasion', 'Command and Control', 'Retired / unknown'];
+    const TACTIC_ORDER = ['Reconnaissance', 'Resource Development', 'Initial Access', 'Execution', 'Persistence', 'Privilege Escalation', 'Stealth', 'Defense Impairment', 'Credential Access', 'Discovery', 'Lateral Movement', 'Collection', 'Command and Control', 'Exfiltration', 'Impact', 'Retired / unknown'];   // ATT&CK kill-chain order
     const TEST_STYLE = {
         fires: ['bg-emerald-100 text-emerald-800 border-emerald-300', 'Fires in Wazuh, no FPs'],
         fires_with_issues: ['bg-amber-100 text-amber-800 border-amber-300', 'Fires, with issues'],
