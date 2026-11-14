@@ -23,11 +23,20 @@ step "Writing audit rules to /etc/audit/rules.d/50-purple-team.rules"
 cat > /etc/audit/rules.d/50-purple-team.rules <<'EOF'
 ## Purple team lab: log every program start (execve) by regular users and by root
 ## when a logged-in user is behind it (sudo). Key "audit-wazuh-c" maps to Wazuh rule 80792.
-## Programs started by system services running as root are NOT logged (too noisy).
+## A bigger backlog so bursts of attacks aren't dropped (default 8192 overflows under load).
+-b 32768
 -a always,exit -F arch=b64 -S execve -F euid>=1000 -k audit-wazuh-c
 -a always,exit -F arch=b32 -S execve -F euid>=1000 -k audit-wazuh-c
 -a always,exit -F arch=b64 -S execve -F euid=0 -F auid>=1000 -F auid!=4294967295 -k audit-wazuh-c
 -a always,exit -F arch=b32 -S execve -F euid=0 -F auid>=1000 -F auid!=4294967295 -k audit-wazuh-c
+## Privilege/access binaries by PATH, so they are caught even when the caller has no login UID
+## (e.g. the offensive engine running as a systemd service). Covers su/sudo/newgrp (setuid)
+## and ssh/scp (remote access / lateral movement).
+-a always,exit -F arch=b64 -S execve -F path=/usr/bin/su -k audit-wazuh-c
+-a always,exit -F arch=b64 -S execve -F path=/usr/bin/sudo -k audit-wazuh-c
+-a always,exit -F arch=b64 -S execve -F path=/usr/bin/newgrp -k audit-wazuh-c
+-a always,exit -F arch=b64 -S execve -F path=/usr/bin/ssh -k audit-wazuh-c
+-a always,exit -F arch=b64 -S execve -F path=/usr/bin/scp -k audit-wazuh-c
 EOF
 
 step "Using RAW log format (what Wazuh's auditd decoder expects)"

@@ -11,7 +11,7 @@ All services listen on 127.0.0.1 only.
 DASHBOARDS
 ----------
   SOC dashboard (live alerts + AI triage)   http://127.0.0.1:8080/dashboard.html
-  Offensive HUD (kill-chain board, 38 techniques)  http://127.0.0.1:8080/offensive.html
+  Offensive HUD (kill-chain board, 50 techniques, all 15 tactics)  http://127.0.0.1:8080/offensive.html
   Validation HUD (detection gaps + rules)   http://127.0.0.1:8080/validation.html
   ATT&CK coverage map (whole matrix)       http://127.0.0.1:8080/attack-map.html
   Wazuh dashboard (SIEM)                    https://127.0.0.1   (self-signed cert)
@@ -65,6 +65,17 @@ DETECTION CONTENT (all versioned in this folder)
       rootcheck  runs a real rootcheck scan (rootcheck tuning can't be replayed by logtest)
   .venv/bin/python -m defensive.suppression   impact of the suppression list on stored alerts
 
+
+AUDITD CAPTURE NOTES
+-------------------
+  Detection needs auditd to CAPTURE the execve, then Wazuh to match it. Two host-level gaps the
+  Validation HUD labels "telemetry gap, not a rule gap" (the rule fires in Wazuh, the event never
+  arrived):
+    - setuid binaries (su, sudo): the offensive engine runs as a systemd service with no login UID,
+      and the audit rule for root execs requires auid>=1000. Fixed by the path-based rules added to
+      scripts/setup_host_telemetry.sh (re-run it with sudo).
+    - heavy bursts can overflow the audit backlog (default 8192); the setup script now sets -b 32768.
+  Re-run: sudo bash scripts/setup_host_telemetry.sh   then re-run the attacks.
 
 ATTACK TARGETS (Offensive HUD)
 ------------------------------

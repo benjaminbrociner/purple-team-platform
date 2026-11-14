@@ -51,6 +51,12 @@ def _credentials():
     return user, password
 
 
+# Wazuh's API caps requests at 300/min by default. The rule test suite makes one logtest
+# request per technique sample/variant (~180 now), so stay comfortably under that.
+MIN_REQUEST_INTERVAL = float(os.getenv("WAZUH_MIN_REQUEST_INTERVAL", "0.28"))  # ~214 req/min
+_last_request_at = [0.0]
+
+
 class WazuhAPI:
     def __init__(self, url: str = API_URL, timeout: float = 30):
         self.url = url.rstrip("/")
@@ -59,10 +65,18 @@ class WazuhAPI:
         self._token_time = 0.0
         self.last_messages = []
 
+    @staticmethod
+    def _throttle():
+        wait = MIN_REQUEST_INTERVAL - (time.time() - _last_request_at[0])
+        if wait > 0:
+            time.sleep(wait)
+        _last_request_at[0] = time.time()
+
     def _auth(self):
         # Tokens last 900s by default; refresh a bit early.
         if self._token and time.time() - self._token_time < 600:
             return self._token
+        self._throttle()
         user, password = _credentials()
         req = urllib.request.Request(f"{self.url}/security/user/authenticate?raw=true", method="POST")
         req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode())
@@ -77,6 +91,7 @@ class WazuhAPI:
         return self._token
 
     def request(self, method: str, path: str, body=None, content_type="application/json", raw=False):
+        self._throttle()
         data = None
         if body is not None:
             data = body.encode() if isinstance(body, str) else json.dumps(body).encode()

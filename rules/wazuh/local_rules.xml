@@ -488,4 +488,95 @@
     <mitre><id>T1595.002</id></mitre>
   </rule>
 
+
+  <!-- ===================== Defense Impairment ===================== -->
+  <rule id="100617" level="10">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(pkill|killall)$</field>
+    <match type="pcre2">a\d+="[^"]*(wazuh|auditd|clamav|clamd|falcon|crowdstrike|osquery|suricata)[^"]*"</match>
+    <description>Defense impairment: killing a security tool's process by uid $(audit.uid)</description>
+    <mitre><id>T1562.001</id></mitre>
+  </rule>
+  <rule id="100618" level="9">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(ufw|iptables|ip6tables|nft|firewall-cmd)$</field>
+    <match type="pcre2">a\d+="(disable|-F|--flush|flush|-X|stop|off)"</match>
+    <description>Defense impairment: disabling/flushing the firewall with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1562.004</id></mitre>
+  </rule>
+  <rule id="100619" level="11">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/auditctl$</field>
+    <field name="audit.execve.a1" type="pcre2">^(-e|-D)$</field>
+    <description>Defense impairment: disabling/clearing the Linux audit system by uid $(audit.uid)</description>
+    <!-- Wazuh 4.7's MITRE DB lacks the sub-technique T1562.012; tag the parent so the alert carries a
+         MITRE id (detection matches T1562.012 via parent/sub matching). Catalog keeps the precise id. -->
+    <mitre><id>T1562</id></mitre>
+  </rule>
+
+  <!-- ===================== Resource Development (staging on a monitored host) ===================== -->
+  <rule id="100620" level="8">
+    <if_sid>100270</if_sid>
+    <match type="pcre2">a\d+="[^"]*(linpeas|linenum|pspy|mimikatz|chisel|socat|pwncat|suid3num|kerbrute|evil-winrm|gtfo)[^"]*"</match>
+    <description>Resource development: downloading a known offensive tool with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1588.002</id></mitre>
+  </rule>
+  <rule id="100621" level="7">
+    <if_sid>92600</if_sid>
+    <match type="pcre2">a\d+="(http\.server|SimpleHTTPServer)"</match>
+    <description>Resource development: ad-hoc web server for payload staging by uid $(audit.uid)</description>
+    <mitre><id>T1608.001</id></mitre>
+  </rule>
+  <rule id="100622" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.command" type="pcre2">^(gcc|cc|clang|g\+\+|c\+\+)$</field>
+    <match type="pcre2">a\d+="(-o|--output=)?(/tmp|/dev/shm|/var/tmp)/[^"]*"</match>
+    <description>Resource development: compiling a binary into a temp directory by uid $(audit.uid)</description>
+    <mitre><id>T1587.001</id></mitre>
+  </rule>
+
+  <!-- ===================== Initial Access ===================== -->
+  <rule id="100623" level="8">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(curl|wget)$</field>
+    <match type="pcre2">a\d+="[^"]*(\.\./\.\.|/etc/passwd|/etc/shadow|%27|union%20select|script%3E)[^"]*"</match>
+    <description>Initial access: web request with path-traversal or injection patterns by uid $(audit.uid)</description>
+    <mitre><id>T1190</id></mitre>
+  </rule>
+  <rule id="100624" level="6">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/su$</field>
+    <description>Initial access: account switch with su by uid $(audit.uid)</description>
+    <mitre><id>T1078</id></mitre>
+  </rule>
+  <rule id="100625" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/ssh$</field>
+    <match type="pcre2">a\d+="(-D|-L|-R|-N|-w)"</match>
+    <description>Initial access: SSH tunnel / port-forward setup by uid $(audit.uid)</description>
+    <mitre><id>T1133</id></mitre>
+  </rule>
+
+  <!-- ===================== Lateral Movement ===================== -->
+  <rule id="100626" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/ssh$</field>
+    <match type="pcre2">a\d+="(id|whoami|hostname|uname|bash|sh)"</match>
+    <description>Lateral movement: SSH running a remote command by uid $(audit.uid)</description>
+    <mitre><id>T1021.004</id></mitre>
+  </rule>
+  <rule id="100627" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(scp|rsync)$</field>
+    <match type="pcre2">a\d+="[^"]*@[^"]*:[^"]*"</match>
+    <description>Lateral movement: copying a file to a remote host with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1570</id></mitre>
+  </rule>
+  <rule id="100628" level="7">
+    <if_sid>100282</if_sid>
+    <match type="pcre2">a\d+="[^"]*(ssh-|agent\.)[^"]*"</match>
+    <description>Lateral movement: searching for SSH agent sockets (session hijacking) by uid $(audit.uid)</description>
+    <mitre><id>T1563.001</id></mitre>
+  </rule>
+
 </group>
