@@ -11,7 +11,7 @@ All services listen on 127.0.0.1 only.
 DASHBOARDS
 ----------
   SOC dashboard (live alerts + AI triage)   http://127.0.0.1:8080/dashboard.html
-  Offensive HUD (run techniques)            http://127.0.0.1:8080/offensive.html
+  Offensive HUD (kill-chain board, 21 techniques)  http://127.0.0.1:8080/offensive.html
   Validation HUD (detection gaps + rules)   http://127.0.0.1:8080/validation.html
   ATT&CK coverage map (whole matrix)       http://127.0.0.1:8080/attack-map.html
   Wazuh dashboard (SIEM)                    https://127.0.0.1   (self-signed cert)
@@ -53,6 +53,8 @@ DATA FLOW
 DETECTION CONTENT (all versioned in this folder)
 ------------------------------------------------
   docs/attack_matrix.json       MITRE ATT&CK Enterprise matrix (from github.com/mitre/cti) for the coverage map
+  offensive/command_generator.py  the 21-technique catalog (id, command, telemetry, expected detection)
+  scripts/build_attack_matrix.py  rebuild docs/attack_matrix.json from a fresh MITRE STIX download
   rules/wazuh/local_rules.xml   hand-written Wazuh rules (MITRE-tagged) + Wazuh-side tuning
   rules/wazuh/adopted_rules.xml AI drafts deployed from the Validation HUD (tested before deploy)
   rules/suppressions.yml        platform suppressions (evidence kept, hidden + no AI triage)

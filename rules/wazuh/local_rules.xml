@@ -206,4 +206,130 @@
     <mitre><id>T1105</id></mitre>
   </rule>
 
+  <!-- ===================== Discovery (more) ===================== -->
+
+  <!-- T1057 process discovery: ps aux is caught by built-in 92604; this covers ps -ef, top, pgrep. -->
+  <rule id="100280" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(pgrep|pstree|htop)$</field>
+    <description>Discovery: process discovery with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1057</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+  <rule id="100281" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(ps|top)$</field>
+    <match type="pcre2">a\d+="(-?[aeflux]*(aux|ef)[aeflux]*)"</match>
+    <description>Discovery: full process listing with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1057</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+
+  <!-- T1083 file and directory discovery -->
+  <rule id="100282" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(find|locate|mlocate|plocate|tree)$</field>
+    <description>Discovery: filesystem search with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1083</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+  <rule id="100283" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/ls$</field>
+    <match type="pcre2">a\d+="-[a-zA-Z]*R[a-zA-Z]*"</match>
+    <description>Discovery: recursive directory listing (ls -R) by uid $(audit.uid)</description>
+    <mitre><id>T1083</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+
+  <!-- T1087.001 local account discovery (enumerating OTHER accounts, vs T1033 = self) -->
+  <rule id="100284" level="4">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/getent$</field>
+    <match type="pcre2">a\d+="(passwd|group|shadow)"</match>
+    <description>Discovery: local account enumeration with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1087.001</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+  <rule id="100285" level="4">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(cat|less|more|head|tail|cut|awk|sort)$</field>
+    <match type="pcre2">a\d+="/etc/(passwd|group)"</match>
+    <description>Discovery: /etc/passwd or /etc/group read with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1087.001</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+
+  <!-- T1016 network configuration discovery (NOT connections: ss/netstat belong to T1049) -->
+  <rule id="100286" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(ifconfig|iwconfig|route|resolvectl)$</field>
+    <description>Discovery: network configuration with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1016</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+  <rule id="100287" level="3">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/ip$</field>
+    <match type="pcre2">a\d+="(a|addr|address|r|route|link|neigh)"</match>
+    <description>Discovery: network configuration (ip $(audit.execve.a1)) by uid $(audit.uid)</description>
+    <mitre><id>T1016</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+
+  <!-- T1518.001 security software discovery -->
+  <rule id="100288" level="5">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(systemctl|service|which|command)$</field>
+    <match type="pcre2">a\d+="(wazuh-agent|auditd|auditctl|clamav|falcon|crowdstrike|firewalld|ufw|apparmor|snort|suricata|osquery)"</match>
+    <description>Discovery: looking for security software ($(audit.execve.a2)) by uid $(audit.uid)</description>
+    <mitre><id>T1518.001</id></mitre>
+    <group>purple_discovery,</group>
+  </rule>
+
+  <!-- ===================== Persistence (more) ===================== -->
+
+  <!-- T1053.003 cron: installing/editing a crontab (crontab -l alone is just listing) -->
+  <!-- Installing/editing a crontab (a1 is -e, -r, or a file path). `crontab -l` (just listing) is left alone. -->
+  <rule id="100290" level="8">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/crontab$</field>
+    <field name="audit.execve.a1" type="pcre2">^(-e|-r|/)</field>
+    <description>Persistence: crontab installed/edited by uid $(audit.uid)</description>
+    <mitre><id>T1053.003</id></mitre>
+  </rule>
+
+  <!-- ===================== Collection ===================== -->
+
+  <!-- T1560.001 archive collected data via a utility, targeting sensitive directories -->
+  <rule id="100291" level="6">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/(tar|zip|7z|7za|rar|gzip|bzip2|xz)$</field>
+    <match type="pcre2">a\d+="/(etc|root|home|var/log|var/www)(/|")</match>
+    <description>Collection: archiving a sensitive directory with $(audit.exe) by uid $(audit.uid)</description>
+    <mitre><id>T1560.001</id></mitre>
+  </rule>
+
+  <!-- ===================== Privilege Escalation ===================== -->
+
+  <!-- T1548.001 setuid/setgid: chmod u+s / g+s / an octal mode with the setuid(4)/setgid(2) bit -->
+  <rule id="100293" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/chmod$</field>
+    <field name="audit.execve.a1" type="pcre2">^([ugoa]*\+s|[0-7]*[2467][0-7]{3})$</field>
+    <description>Privilege escalation: setuid/setgid bit set with chmod by uid $(audit.uid)</description>
+    <mitre><id>T1548.001</id></mitre>
+  </rule>
+
+  <!-- ===================== Stealth (more) ===================== -->
+
+  <!-- T1070.006 timestomp: changing a file's timestamps to blend in -->
+  <rule id="100292" level="7">
+    <if_sid>80792</if_sid>
+    <field name="audit.exe" type="pcre2">/touch$</field>
+    <match type="pcre2">a\d+="(-[a-zA-Z]*[dtr][a-zA-Z]*|--date=?|--time=?|--reference=?)"</match>
+    <description>Stealth: file timestamp modification (timestomp) with touch by uid $(audit.uid)</description>
+    <mitre><id>T1070.006</id></mitre>
+  </rule>
+
 </group>

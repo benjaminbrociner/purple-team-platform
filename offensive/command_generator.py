@@ -153,6 +153,136 @@ TECHNIQUES = [
         "sample_argv": None,
         "variant_argv": None,
     },
+
+    # ---- Execution -------------------------------------------------------------
+    {
+        "id": "T1059.006", "name": "Command and Scripting Interpreter: Python", "tactic": "Execution",
+        "command": ('F=$(mktemp /tmp/purple_py.XXXXXX.py) && echo \'print("purple-team-selftest")\' > "$F" && '
+                    'python3 "$F"; rm -f "$F"'),
+        "description": "Drops a small Python script in /tmp and runs it, the way a dropped payload executes.",
+        "telemetry": "auditd execve: python3 /tmp/purple_py.<random>.py",
+        "detection": "Wazuh built-in 92601 (level 6): python script executed from /tmp",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["python3", "/tmp/purple_py.ABC.py"]],
+        "variant_argv": [["python3", "/tmp/stage2.py"], ["python3", "/tmp/.hidden/x.py"]],
+    },
+
+    # ---- Discovery -------------------------------------------------------------
+    {
+        "id": "T1057", "name": "Process Discovery", "tactic": "Discovery",
+        "command": "ps aux | head -n 5 && pgrep -a sshd",
+        "description": "Lists running processes to see what's on the host and who else is active.",
+        "telemetry": "auditd execve: ps aux, pgrep",
+        "detection": "Wazuh built-in 92604 (ps aux); 100281 (ps -ef / top); 100280 (pgrep / pstree)",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["ps", "aux"]],
+        "variant_argv": [["ps", "-ef"], ["pgrep", "-a", "sshd"]],
+    },
+    {
+        "id": "T1083", "name": "File and Directory Discovery", "tactic": "Discovery",
+        "command": "find /etc -maxdepth 2 -name '*.conf' 2>/dev/null | head -n 5 && ls -laR /etc/cron.d 2>/dev/null",
+        "description": "Searches the filesystem for interesting files and lists directories recursively.",
+        "telemetry": "auditd execve: find /etc, ls -laR",
+        "detection": "Wazuh 100282 (find / locate), 100283 (recursive ls -R)",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["find", "/etc", "-name", "*.conf"]],
+        "variant_argv": [["ls", "-laR", "/etc/cron.d"], ["find", "/home", "-name", "id_rsa"]],
+    },
+    {
+        "id": "T1087.001", "name": "Account Discovery: Local Account", "tactic": "Discovery",
+        "command": "getent passwd | tail -n 5 && cat /etc/passwd | tail -n 3",
+        "description": "Enumerates the other local accounts on the host (who else could be targeted).",
+        "telemetry": "auditd execve: getent passwd, cat /etc/passwd",
+        "detection": "Wazuh 100284 (getent passwd/group/shadow), 100285 (reading /etc/passwd or /etc/group)",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["getent", "passwd"]],
+        "variant_argv": [["cat", "/etc/passwd"], ["getent", "group"]],
+    },
+    {
+        "id": "T1016", "name": "System Network Configuration Discovery", "tactic": "Discovery",
+        "command": "ip addr && ip route && cat /etc/resolv.conf",
+        "description": "Reads the host's IP addresses, routes and DNS config to map the network it sits on.",
+        "telemetry": "auditd execve: ip addr, ip route",
+        "detection": "Wazuh 100287 (ip addr/route/link), 100286 (ifconfig / route). ss/netstat belong to T1049",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["ip", "addr"]],
+        "variant_argv": [["ip", "route"], ["ip", "link"]],
+    },
+    {
+        "id": "T1518.001", "name": "Software Discovery: Security Software Discovery", "tactic": "Discovery",
+        "command": "systemctl status wazuh-agent auditd 2>/dev/null | head -n 5; which auditd 2>/dev/null",
+        "description": "Checks which security tools (EDR, auditd, firewall) are running, to plan evasion.",
+        "telemetry": "auditd execve: systemctl status wazuh-agent, which auditd",
+        "detection": "Wazuh 100288 (level 5): querying a known security service / tool",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["systemctl", "status", "wazuh-agent"]],
+        "variant_argv": [["which", "auditd"], ["systemctl", "status", "auditd"]],
+    },
+
+    # ---- Persistence -----------------------------------------------------------
+    {
+        "id": "T1053.003", "name": "Scheduled Task/Job: Cron", "tactic": "Persistence",
+        # Backs up the current crontab, installs a harmless line, verifies, then restores it.
+        "command": ('B=$(mktemp) && crontab -l > "$B" 2>/dev/null; E=$(mktemp /tmp/purple_cron.XXXXXX) && cp "$B" "$E" && '
+                    'echo "* * * * * /bin/true # purple-team-selftest" >> "$E" && crontab "$E" && '
+                    'crontab -l | grep -c purple-team-selftest; '
+                    'if [ -s "$B" ]; then crontab "$B"; else crontab -r 2>/dev/null; fi; rm -f "$B" "$E"'),
+        "description": "Installs a cron job for persistence (backs up and restores your real crontab around it).",
+        "telemetry": "auditd execve: crontab /tmp/purple_cron.<random>",
+        "detection": "Wazuh 100290 (level 8): crontab installed/edited (crontab -l alone is ignored)",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["crontab", "/tmp/purple_cron.ABC"]],
+        "variant_argv": [["crontab", "-e"], ["crontab", "-r"]],
+    },
+
+    # ---- Collection ------------------------------------------------------------
+    {
+        "id": "T1560.001", "name": "Archive Collected Data: Archive via Utility", "tactic": "Collection",
+        "command": ('F=$(mktemp /tmp/purple_loot.XXXXXX.tgz) && tar czf "$F" /etc/hostname /etc/os-release 2>/dev/null && '
+                    'ls -l "$F"; rm -f "$F"'),
+        "description": "Bundles files from a sensitive directory into an archive, the step before exfiltration.",
+        "telemetry": "auditd execve: tar czf /tmp/... /etc/hostname",
+        "detection": "Wazuh 100291 (level 6): archiving /etc, /root, /home, /var/log or /var/www",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["tar", "czf", "/tmp/a.tgz", "/etc/hostname"]],
+        "variant_argv": [["tar", "czf", "/tmp/b.tgz", "/var/log"], ["zip", "-r", "/tmp/c.zip", "/home/analyst"]],
+    },
+
+    # ---- Stealth ---------------------------------------------------------------
+    {
+        "id": "T1070.006", "name": "Indicator Removal: Timestomp", "tactic": "Stealth",
+        "command": ('F=$(mktemp /tmp/purple_ts.XXXXXX) && touch -d "2020-01-01 00:00:00" "$F" && '
+                    'stat -c "%n %y" "$F"; rm -f "$F"'),
+        "description": "Back-dates a file's timestamps so the artifact blends in with old files.",
+        "telemetry": "auditd execve: touch -d 2020-01-01 /tmp/purple_ts.<random>",
+        "detection": "Wazuh 100292 (level 7): touch with -d / -t / -r (timestamp modification)",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["touch", "-d", "2020-01-01", "/tmp/x"]],
+        "variant_argv": [["touch", "-t", "202001010000", "/tmp/x"], ["touch", "-r", "/etc/hostname", "/tmp/x"]],
+    },
+
+    # ---- Privilege Escalation --------------------------------------------------
+    {
+        "id": "T1548.001", "name": "Abuse Elevation Control Mechanism: Setuid and Setgid", "tactic": "Privilege Escalation",
+        "command": ('F=$(mktemp /tmp/purple_suid.XXXXXX) && cp /bin/true "$F" && chmod u+s "$F" && '
+                    'ls -l "$F" | cut -c1-11; rm -f "$F"'),
+        "description": "Sets the setuid bit on a binary, the classic trick to keep root once you have it.",
+        "telemetry": "auditd execve: chmod u+s /tmp/purple_suid.<random>",
+        "detection": "Wazuh 100293 (level 7): chmod setting the setuid/setgid bit",
+        "expected_result": "success",
+        "requires": ["auditd"],
+        "sample_argv": [["chmod", "u+s", "/tmp/x"]],
+        "variant_argv": [["chmod", "4755", "/tmp/x"], ["chmod", "g+s", "/tmp/d"]],
+    },
 ]
 
 CATALOG = {t["id"]: t for t in TECHNIQUES}

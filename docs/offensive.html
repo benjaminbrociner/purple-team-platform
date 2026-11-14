@@ -182,7 +182,11 @@
     function render() {
         if (!MATRIX || !techniques.length) return;
         const hideEmpty = $('f-hide-empty').checked;
-        let total = 0, detected = 0, kept = 0;
+        // Unique per-technique states for the summary (a technique can sit in several tactic columns)
+        const uniq = {};
+        for (const t of techniques) uniq[t.id] = cardState(t).kind;
+        const detected = Object.values(uniq).filter(k => k === 'detected').length;
+        const kept = Object.values(uniq).filter(k => k === 'kept').length;
         const cols = MATRIX.tactics.map((tac, ti) => {
             const techs = techniques.filter(t => tacticsOf(t).includes(tac.shortname));
             if (!techs.length) {
@@ -198,7 +202,6 @@
             }
             const states = techs.map(cardState);
             const det = states.filter(s => s.kind === 'detected').length, kp = states.filter(s => s.kind === 'kept').length;
-            total += techs.length; detected += det; kept += kp;
             const busy = batchRunning || techs.some(t => runningIds.has(t.id));
             return `<div class="col-full shrink-0 rounded-xl border border-red-100 bg-red-50/30 p-2.5 flex flex-col gap-2">
                 <div>
@@ -215,6 +218,7 @@
         }).join('');
         $('board').innerHTML = cols;
         $('board-summary').textContent = `${techniques.length} techniques · ${detected} detected · ${kept} kept undetected`;
+        // (a technique mapped to several tactics, e.g. Cron = Execution + Persistence, shows in each column)
         $('btn-chain').disabled = batchRunning;
     }
 
