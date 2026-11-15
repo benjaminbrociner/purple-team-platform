@@ -37,6 +37,15 @@ _TACTIC_RANK = {t: i for i, t in enumerate(TACTIC_ORDER)}
 SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0, None: 0, "": 0}
 _PRIVATE_PREFIXES = ("127.", "10.", "192.168.", "169.254.", "::1")
 
+# Attribution by PROVENANCE: a detection counts as a simulation only when the offensive
+# engine executed the SAME technique shortly BEFORE it (data/offensive/execution_log.json
+# -> 'offensive-engine' records). Signature alone is never enough: your own admin commands,
+# shell start-up and a real attacker using T1057 all look the same — none of them has a
+# matching execution, so they stay in the queue. Measured lag on this host is bimodal:
+# median 1.6s, ~70% within 30s, then a flat tail of coincidences, so 60s keeps causation
+# and drops coincidence.
+ATTR_WINDOW_S = 60
+
 
 def _catalog():
     try:
@@ -90,6 +99,52 @@ def _parse_time(s):
         return None
 
 
+def _load_executions(db_path, since_iso):
+    """technique id -> sorted execution datetimes, from offensive-engine records.
+
+    Indexed under both the exact id and its base id, so T1059.006 and T1059 match
+    either way (a sub-technique execution attributes a parent-tagged detection and
+    vice versa)."""
+    idx = {}
+    with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+        for row in conn.execute("SELECT received_at, raw_payload FROM alerts "
+                                "WHERE source='offensive-engine' AND received_at >= ?", (since_iso,)):
+            try:
+                env = json.loads(row[1])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            dt = _parse_time(env.get("received_at") or row[0])
+            if not dt:
+                continue
+            for t in (env.get("mitre_techniques") or []):
+                for key in {t, t.split(".")[0]}:
+                    idx.setdefault(key, []).append(dt)
+    for k in idx:
+        idx[k].sort()
+    return idx
+
+
+def _is_simulated(member, exec_index, window_s=ATTR_WINDOW_S):
+    """True if the offensive engine ran this detection's technique 0..window_s before it."""
+    if not member.get("techniques") or not member.get("dt"):
+        return False
+    for t in member["techniques"]:
+        for key in {t, t.split(".")[0]}:
+            for te in exec_index.get(key, ()):
+                if -5 <= (member["dt"] - te).total_seconds() <= window_s:   # -5s: clock jitter
+                    return True
+    return False
+
+
+def _attribution(members):
+    """Incident-level summary of the per-detection provenance flags."""
+    tagged = [m for m in members if m.get("techniques")]
+    matched = sum(1 for m in tagged if m["simulated"])
+    return {"matched": matched, "tagged": len(tagged), "window_s": ATTR_WINDOW_S,
+            "simulated": bool(tagged) and matched == len(tagged),   # every tagged detection proven
+            "partial": 0 < matched < len(tagged)}
+
+
 def _load(db_path, since_iso):
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
@@ -117,8 +172,10 @@ def _enrich(row, catalog):
     }
 
 
-def _incident(actor_label, actor_kind, members, catalog):
+def _incident(actor_label, actor_kind, members, catalog, exec_index):
     members = sorted(members, key=lambda m: m["dt"] or datetime.min.replace(tzinfo=timezone.utc))
+    for m in members:
+        m["simulated"] = _is_simulated(m, exec_index)
     start, end = members[0]["dt"], members[-1]["dt"]
     tech_counts, tactics, triage, sources = {}, {}, {}, {}
     for m in members:
@@ -145,15 +202,21 @@ def _incident(actor_label, actor_kind, members, catalog):
         "open_count": open_n, "resolved": open_n == 0,
         "tactics": ordered_tactics, "techniques": techniques,
         "sources": sources, "triage": triage,
+        "attribution": _attribution(members),
         "alert_ids": [m["alert_id"] for m in members],
-        "members": [{k: m[k] for k in ("alert_id", "at", "source", "rule_name",
-                                       "severity", "triage_status", "techniques")} for m in members],
+        # What auto-triage may close: detections PROVEN to be our own simulation that
+        # nobody has triaged yet. Analyst decisions (investigating/TP/FP) are never touched.
+        "sim_new_alert_ids": [m["alert_id"] for m in members
+                              if m["simulated"] and m["triage_status"] == "new"],
+        "members": [{k: m[k] for k in ("alert_id", "at", "source", "rule_name", "severity",
+                                       "triage_status", "techniques", "simulated")} for m in members],
     }
 
 
 def build_incidents(db_path=DB_PATH, hours=WINDOW_HOURS, gap_minutes=GAP_MINUTES):
     catalog = _catalog()
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    exec_index = _load_executions(db_path, since)
     enriched = [_enrich(r, catalog) for r in _load(db_path, since)]
     by_actor = {}
     for e in enriched:
@@ -168,12 +231,12 @@ def build_incidents(db_path=DB_PATH, hours=WINDOW_HOURS, gap_minutes=GAP_MINUTES
         session, last = [], None
         for e in evs:
             if last and e["dt"] - last > gap:
-                incidents.append(_incident(label, kind, session, catalog))
+                incidents.append(_incident(label, kind, session, catalog, exec_index))
                 session = []
             session.append(e)
             last = e["dt"]
         if session:
-            incidents.append(_incident(label, kind, session, catalog))
+            incidents.append(_incident(label, kind, session, catalog, exec_index))
 
     # Most urgent first: open before resolved, then worst severity, then most recent.
     # (stable sort: order by recency first, then by the priority key.)
@@ -188,9 +251,15 @@ if __name__ == "__main__":
     gap = int(sys.argv[2]) if len(sys.argv) > 2 else GAP_MINUTES
     incs = build_incidents(hours=hours, gap_minutes=gap)
     print(f"{len(incs)} incidents (last {hours}h, gap {gap}m):\n")
+    sims = sum(1 for i in incs if i["attribution"]["simulated"])
+    closable = sum(len(i["sim_new_alert_ids"]) for i in incs)
+    print(f"({sims} fully simulated incidents; {closable} untriaged detections proven to be "
+          f"simulations — see python -m validation.auto_triage)\n")
     for i in incs[:40]:
         chain = " → ".join(i["tactics"]) or "(no ATT&CK tactic)"
         state = "OPEN" if not i["resolved"] else "resolved"
-        print(f"  {i['id']}  [{i['severity']:8}] {state:8} {i['actor']}")
+        a = i["attribution"]
+        tag = f" SIM {a['matched']}/{a['tagged']}" if a["matched"] else ""
+        print(f"  {i['id']}  [{i['severity']:8}] {state:8}{tag}  {i['actor']}")
         print(f"      {i['alert_count']:3} alerts over {i['duration_s']//60}m · {i['start'][:19]}")
         print(f"      kill chain: {chain}")

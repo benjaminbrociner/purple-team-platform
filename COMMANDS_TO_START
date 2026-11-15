@@ -270,6 +270,7 @@ Useful CLIs (from the repo root, venv active):
     python -m defensive.suppression            # what the noise-suppression list hides
     python -m defensive.suppression --propose  # suggest new suppressions for visible noise
     python -m defensive.correlation            # list correlated incidents in the terminal
+    python -m validation.auto_triage [--apply] # close detections proven to be your own simulations
     python scripts/wazuh_rules.py test|deploy   # test / deploy Wazuh rules via the manager API
 
 

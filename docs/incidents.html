@@ -33,6 +33,7 @@
                     <option value="30">30m</option><option value="60">60m</option>
                 </select>
             </label>
+            <button id="autoclose" disabled class="px-2.5 py-1 text-xs font-bold rounded-md bg-indigo-600 hover:bg-indigo-700 text-white disabled:bg-slate-200 disabled:text-slate-400" title="Close untriaged detections proven to be your own offensive-engine simulations">Auto-close simulations</button>
             <a href="dashboard.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Alert queue</a>
             <a href="attack-map.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">ATT&CK Map</a>
             <span id="ws" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-500" title="Live triage channel (:8765)">offline</span>
@@ -57,8 +58,14 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;
 
 // Live triage goes through the same WebSocket the SOC dashboard uses, so a bulk
 // triage here updates the DB and any open dashboard the same way a single one does.
-let ws, wsReady = false, afterTriageReload = false, reopenId = null;
+let ws, wsReady = false, reopenId = null;
 let incidentsById = {};
+// After sending a triage update, reload once the server has confirmed every alert
+// (one TRIAGE_DELTA each), with a timeout fallback in case some ids no longer exist.
+let expectDeltas = 0, reloadTimer = null;
+function awaitDeltas(n, fallbackMs){ expectDeltas = n; clearTimeout(reloadTimer); reloadTimer = setTimeout(finishTriage, fallbackMs); }
+function finishTriage(){ if(!reloadTimer) return; clearTimeout(reloadTimer); reloadTimer = null; expectDeltas = 0; load(); }
+const AUTO_NOTE = 'Auto-triage: proven purple-team simulation — the offensive engine executed this technique <=60s before the detection.';
 function setWsBadge(){ const b=$('#ws'); if(b){ b.textContent = wsReady?'live':'offline'; b.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full '+(wsReady?'bg-emerald-100 text-emerald-700':'bg-slate-200 text-slate-500'); } }
 function connectWS(){
   try { ws = new WebSocket('ws://127.0.0.1:8765'); } catch { setWsBadge(); return; }
@@ -67,7 +74,7 @@ function connectWS(){
   ws.onerror = () => { wsReady = false; setWsBadge(); };
   ws.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
-    if (m.type === 'STATS' && afterTriageReload) { afterTriageReload = false; load(); }
+    if (m.type === 'TRIAGE_DELTA' && expectDeltas > 0 && --expectDeltas === 0) finishTriage();
   };
 }
 connectWS();
@@ -109,6 +116,14 @@ function triageBar(triage, total){
   return `<div class="flex h-1.5 w-28 rounded-full overflow-hidden bg-slate-100">${seg}</div>`;
 }
 
+function simBadge(a){
+  if(!a || !a.matched) return '';
+  const why = `The offensive engine ran the same ATT&CK technique at most ${a.window_s}s before ${a.matched} of the ${a.tagged} technique-tagged detections here.`;
+  return a.simulated
+    ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-100 text-indigo-700" title="${esc(why)}">Simulation · ${a.matched}/${a.tagged} proven</span>`
+    : `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-600 border border-indigo-200" title="${esc(why)} The rest can't be tied to a simulation, so treat them as real activity.">Partly simulation · ${a.matched}/${a.tagged} proven</span>`;
+}
+
 function card(i){
   const srcs = Object.entries(i.sources).map(([s,n])=>`${esc(s)} ${n}`).join(' · ');
   const techChips = i.techniques.slice(0,10).map(t =>
@@ -123,6 +138,7 @@ function card(i){
       <div class="flex items-start gap-3 flex-wrap">
         <span class="px-2 py-0.5 rounded-md text-xs font-black uppercase ${SEV[i.severity]||SEV.info}">${esc(i.severity)}</span>
         <span class="px-2 py-0.5 rounded-md text-[11px] font-bold ${i.resolved?'bg-emerald-100 text-emerald-700':'bg-blue-100 text-blue-700'}">${i.resolved?'Resolved':'Open · '+i.open_count}</span>
+        ${simBadge(i.attribution)}
         <div class="flex-1 min-w-[12rem]">
           <div class="font-bold text-slate-800 text-sm">${kind} ${esc(i.actor)} <span class="text-slate-400 font-mono text-xs font-normal">${esc(i.id)}</span></div>
           <div class="text-[11px] text-slate-500 mt-0.5">${esc(i.alert_count)} alerts · ${fmtDur(i.duration_s)} · ${fmtTime(i.start)} → ${fmtTime(i.end)} · ${esc(srcs)}</div>
@@ -150,9 +166,24 @@ function bulkTriage(id, status, barEl){
   if(!wsReady || !ws || ws.readyState !== 1){ alert('Live triage channel (:8765) is offline — is purple-defensive running?'); return; }
   const note = (barEl.querySelector('.bulk-note')?.value || '').slice(0, 5000);
   barEl.innerHTML = `<span class="text-xs text-slate-500">Applying <b>${esc(status.replace('_',' '))}</b> to ${inc.alert_count} alerts…</span>`;
-  afterTriageReload = true; reopenId = id;
+  reopenId = id;
+  awaitDeltas(inc.alert_ids.length, 4000);
   ws.send(JSON.stringify({ type:'TRIAGE_UPDATE', alert_ids: inc.alert_ids, status, notes: note }));
-  setTimeout(()=>{ if(afterTriageReload){ afterTriageReload = false; load(); } }, 1600);  // fallback
+}
+
+function autoClose(){
+  const todo = Object.values(incidentsById).filter(i => i.sim_new_alert_ids?.length);
+  const n = todo.reduce((s, i) => s + i.sim_new_alert_ids.length, 0);
+  if(!n) return;
+  if(!wsReady || !ws || ws.readyState !== 1){ alert('Live triage channel (:8765) is offline — is purple-defensive running?'); return; }
+  if(!confirm(`Close ${n} untriaged detections in ${todo.length} incidents?\n\n` +
+      `Only detections PROVEN to be your own simulations are closed: the offensive engine ran the same ` +
+      `ATT&CK technique at most 60s before each one.\n\nEverything else stays open — your own admin commands, ` +
+      `shell activity, anything without a matching execution. Alerts you already triaged are not touched.`)) return;
+  $('#autoclose').textContent = `Closing ${n}…`; $('#autoclose').disabled = true;
+  awaitDeltas(n, 8000);
+  for (const i of todo)
+    ws.send(JSON.stringify({ type:'TRIAGE_UPDATE', alert_ids: i.sim_new_alert_ids, status:'closed', notes: AUTO_NOTE }));
 }
 
 async function loadMembers(det){
@@ -167,7 +198,7 @@ async function loadMembers(det){
         <td class="py-1 pr-3 text-slate-400 whitespace-nowrap">${esc(fmtTime(m.at))}</td>
         <td class="py-1 pr-3"><span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${m.source==='Suricata'?'bg-cyan-100 text-cyan-700':'bg-indigo-100 text-indigo-700'}">${esc(m.source)}</span></td>
         <td class="py-1 pr-3 text-slate-700">${esc(m.rule_name)}</td>
-        <td class="py-1 pr-3 font-mono text-[11px] text-slate-500">${esc((m.techniques||[]).join(', '))}</td>
+        <td class="py-1 pr-3 font-mono text-[11px] text-slate-500">${esc((m.techniques||[]).join(', '))}${m.simulated?' <span class="font-sans text-[10px] font-bold px-1 rounded bg-indigo-100 text-indigo-700" title="Offensive engine ran this technique just before">sim</span>':''}</td>
         <td class="py-1 text-right"><span class="text-[10px] font-semibold px-1.5 py-0.5 rounded ${TRIAGE[m.triage_status]?.[1]||'bg-slate-100 text-slate-500'}">${esc(TRIAGE[m.triage_status]?.[0]||m.triage_status)}</span></td>
       </tr>`).join('');
     const bar = `<div class="bulk-bar flex flex-wrap items-center gap-2 mb-2 p-2 bg-slate-50 rounded-lg border border-slate-200">
@@ -208,6 +239,9 @@ async function load(){
     const d = await (await fetch(`${API}/api/incidents?${q}`)).json();
     const incs = d.incidents || [];
     incidentsById = Object.fromEntries(incs.map(i => [i.id, i]));
+    const closable = incs.reduce((s, i) => s + (i.sim_new_alert_ids?.length || 0), 0);
+    $('#autoclose').textContent = closable ? `Auto-close simulations (${closable})` : 'No simulations to close';
+    $('#autoclose').disabled = !closable;
     $('#s-total').textContent = incs.length;
     $('#s-open').textContent = incs.filter(i=>!i.resolved).length;
     $('#s-crit').textContent = incs.filter(i=>i.severity==='critical').length;
@@ -231,6 +265,7 @@ async function load(){
   }
 }
 
+$('#autoclose').addEventListener('click', autoClose);
 $('#hours').addEventListener('change', load);
 $('#gap').addEventListener('change', load);
 load();
