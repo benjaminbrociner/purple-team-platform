@@ -145,6 +145,7 @@ def _incident(actor_label, actor_kind, members, catalog):
         "open_count": open_n, "resolved": open_n == 0,
         "tactics": ordered_tactics, "techniques": techniques,
         "sources": sources, "triage": triage,
+        "alert_ids": [m["alert_id"] for m in members],
         "members": [{k: m[k] for k in ("alert_id", "at", "source", "rule_name",
                                        "severity", "triage_status", "techniques")} for m in members],
     }

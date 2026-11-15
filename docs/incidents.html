@@ -35,6 +35,7 @@
             </label>
             <a href="dashboard.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Alert queue</a>
             <a href="attack-map.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">ATT&CK Map</a>
+            <span id="ws" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-500" title="Live triage channel (:8765)">offline</span>
         </div>
     </header>
 
@@ -53,6 +54,23 @@
 const API = 'http://127.0.0.1:8082';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// Live triage goes through the same WebSocket the SOC dashboard uses, so a bulk
+// triage here updates the DB and any open dashboard the same way a single one does.
+let ws, wsReady = false, afterTriageReload = false, reopenId = null;
+let incidentsById = {};
+function setWsBadge(){ const b=$('#ws'); if(b){ b.textContent = wsReady?'live':'offline'; b.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full '+(wsReady?'bg-emerald-100 text-emerald-700':'bg-slate-200 text-slate-500'); } }
+function connectWS(){
+  try { ws = new WebSocket('ws://127.0.0.1:8765'); } catch { setWsBadge(); return; }
+  ws.onopen = () => { wsReady = true; setWsBadge(); };
+  ws.onclose = () => { wsReady = false; setWsBadge(); setTimeout(connectWS, 2500); };
+  ws.onerror = () => { wsReady = false; setWsBadge(); };
+  ws.onmessage = ev => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.type === 'STATS' && afterTriageReload) { afterTriageReload = false; load(); }
+  };
+}
+connectWS();
 
 // Tactic → color, grouped by kill-chain phase so the chain reads as a gradient of intent.
 const TACTIC_STYLE = {
@@ -119,6 +137,24 @@ function card(i){
   </details>`;
 }
 
+const BULK_BTN = [
+  ['investigating','Investigating','bg-amber-100 text-amber-800 hover:bg-amber-200'],
+  ['true_positive','True positive','bg-red-100 text-red-800 hover:bg-red-200'],
+  ['false_positive','False positive','bg-emerald-100 text-emerald-800 hover:bg-emerald-200'],
+  ['closed','Close','bg-slate-200 text-slate-700 hover:bg-slate-300'],
+];
+
+function bulkTriage(id, status, barEl){
+  const inc = incidentsById[id];
+  if(!inc) return;
+  if(!wsReady || !ws || ws.readyState !== 1){ alert('Live triage channel (:8765) is offline — is purple-defensive running?'); return; }
+  const note = (barEl.querySelector('.bulk-note')?.value || '').slice(0, 5000);
+  barEl.innerHTML = `<span class="text-xs text-slate-500">Applying <b>${esc(status.replace('_',' '))}</b> to ${inc.alert_count} alerts…</span>`;
+  afterTriageReload = true; reopenId = id;
+  ws.send(JSON.stringify({ type:'TRIAGE_UPDATE', alert_ids: inc.alert_ids, status, notes: note }));
+  setTimeout(()=>{ if(afterTriageReload){ afterTriageReload = false; load(); } }, 1600);  // fallback
+}
+
 async function loadMembers(det){
   const box = det.querySelector('.members');
   if(box.dataset.loaded) return;
@@ -134,7 +170,17 @@ async function loadMembers(det){
         <td class="py-1 pr-3 font-mono text-[11px] text-slate-500">${esc((m.techniques||[]).join(', '))}</td>
         <td class="py-1 text-right"><span class="text-[10px] font-semibold px-1.5 py-0.5 rounded ${TRIAGE[m.triage_status]?.[1]||'bg-slate-100 text-slate-500'}">${esc(TRIAGE[m.triage_status]?.[0]||m.triage_status)}</span></td>
       </tr>`).join('');
-    box.innerHTML = `<table class="w-full text-xs"><thead><tr class="text-[10px] uppercase text-slate-400 text-left"><th class="font-semibold pb-1">Time</th><th class="font-semibold pb-1">Source</th><th class="font-semibold pb-1">Detection</th><th class="font-semibold pb-1">ATT&CK</th><th class="font-semibold pb-1 text-right">Triage</th></tr></thead><tbody>${rows}</tbody></table>`;
+    const bar = `<div class="bulk-bar flex flex-wrap items-center gap-2 mb-2 p-2 bg-slate-50 rounded-lg border border-slate-200">
+        <span class="text-xs font-semibold text-slate-600">Triage all ${esc(d.alert_count)} alerts in this incident:</span>
+        <input class="bulk-note flex-1 min-w-[9rem] text-xs border border-slate-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-400" placeholder="optional note (applies to all)…">
+        ${BULK_BTN.map(([s,l,c])=>`<button data-bt="${s}" class="text-xs font-bold px-2 py-1 rounded ${c}">${l}</button>`).join('')}
+      </div>`;
+    const table = `<table class="w-full text-xs"><thead><tr class="text-[10px] uppercase text-slate-400 text-left"><th class="font-semibold pb-1">Time</th><th class="font-semibold pb-1">Source</th><th class="font-semibold pb-1">Detection</th><th class="font-semibold pb-1">ATT&CK</th><th class="font-semibold pb-1 text-right">Triage</th></tr></thead><tbody>${rows}</tbody></table>`;
+    box.innerHTML = bar + table;
+    const barEl = box.querySelector('.bulk-bar');
+    barEl.querySelectorAll('[data-bt]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault(); e.stopPropagation(); bulkTriage(id, b.dataset.bt, barEl);
+    }));
     box.dataset.loaded = '1';
   } catch { box.textContent = 'Could not load member alerts (is the validation API on :8082 up?).'; }
 }
@@ -161,6 +207,7 @@ async function load(){
     const q = new URLSearchParams({hours:$('#hours').value, gap:$('#gap').value});
     const d = await (await fetch(`${API}/api/incidents?${q}`)).json();
     const incs = d.incidents || [];
+    incidentsById = Object.fromEntries(incs.map(i => [i.id, i]));
     $('#s-total').textContent = incs.length;
     $('#s-open').textContent = incs.filter(i=>!i.resolved).length;
     $('#s-crit').textContent = incs.filter(i=>i.severity==='critical').length;
@@ -174,6 +221,11 @@ async function load(){
     document.querySelectorAll('[data-report]').forEach(b=>{
       b.addEventListener('click', e=>{ e.preventDefault(); e.stopPropagation(); openReport(b.dataset.report); });
     });
+    if(reopenId){
+      const det = document.querySelector(`details[data-id="${CSS.escape(reopenId)}"]`);
+      reopenId = null;
+      if(det){ det.open = true; loadMembers(det); det.scrollIntoView({block:'center', behavior:'smooth'}); }
+    }
   } catch {
     $('#list').innerHTML = '<div class="text-center text-red-500 py-10 text-sm">Could not reach the validation API on :8082. Is purple-validation running?</div>';
   }
