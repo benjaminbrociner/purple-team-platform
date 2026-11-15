@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Investigate</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .arrow::after { content: "→"; margin: 0 .3rem; color: #94a3b8; }
+        .arrow:last-child::after { content: ""; }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans p-5 min-h-screen">
+
+    <header class="flex flex-wrap gap-3 justify-between items-center mb-4 border-b border-slate-200 bg-white p-4 rounded-xl shadow-sm">
+        <div>
+            <h1 class="text-2xl font-black tracking-tight text-blue-600">Investigate</h1>
+            <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Pivot across users, processes, files, IPs and command lines</p>
+        </div>
+        <div class="flex items-center gap-4 text-sm">
+            <label class="flex items-center gap-1.5 text-slate-600">Window
+                <select id="hours" class="bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 font-semibold">
+                    <option value="24">24h</option><option value="72">3d</option>
+                    <option value="168" selected>7d</option><option value="720">30d</option>
+                </select>
+            </label>
+            <label class="flex items-center gap-1.5 text-slate-600 text-xs cursor-pointer" title="Include alerts hidden by rules/suppressions.yml">
+                <input type="checkbox" id="suppressed"> suppressed too</label>
+            <a href="dashboard.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Alert queue</a>
+            <a href="incidents.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Incidents</a>
+            <a href="attack-map.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">ATT&CK Map</a>
+        </div>
+    </header>
+
+    <div class="relative mb-3">
+        <input id="q" type="search" autocomplete="off" placeholder="Search a user, process, file, IP, domain, command line or technique (e.g. analyst, scp, /etc/shadow, 127.0.0.1, T1570)…"
+               class="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <div id="suggest" class="hidden absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-80 overflow-y-auto text-sm"></div>
+    </div>
+
+    <div id="trail" class="flex flex-wrap items-center gap-1 mb-3 text-xs"></div>
+    <div id="main"><div class="text-center text-slate-400 py-20 text-sm">Search for something, or click any entity in the alert drawer or on an incident card.</div></div>
+
+<script>
+const API = 'http://127.0.0.1:8082';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ICON = {user:'👤', process:'⚙️', commandline:'⌨️', file:'📄', ip:'🌐', domain:'🔗', host:'🖥️', technique:'🎯'};
+const LABEL = {user:'User', process:'Process', commandline:'Command line', file:'File', ip:'IP address', domain:'Domain', host:'Host', technique:'ATT&CK technique'};
+const TACTIC_STYLE = {
+  'Reconnaissance':'bg-sky-100 text-sky-800 border-sky-200','Resource Development':'bg-sky-100 text-sky-800 border-sky-200',
+  'Initial Access':'bg-blue-100 text-blue-800 border-blue-200','Execution':'bg-indigo-100 text-indigo-800 border-indigo-200',
+  'Persistence':'bg-amber-100 text-amber-800 border-amber-200','Privilege Escalation':'bg-amber-100 text-amber-800 border-amber-200',
+  'Stealth':'bg-violet-100 text-violet-800 border-violet-200','Defense Impairment':'bg-violet-100 text-violet-800 border-violet-200',
+  'Credential Access':'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200','Discovery':'bg-purple-100 text-purple-800 border-purple-200',
+  'Lateral Movement':'bg-orange-100 text-orange-800 border-orange-200','Collection':'bg-orange-100 text-orange-800 border-orange-200',
+  'Command and Control':'bg-rose-100 text-rose-800 border-rose-200','Exfiltration':'bg-red-100 text-red-800 border-red-200',
+  'Impact':'bg-red-200 text-red-900 border-red-300',
+};
+const SEV = {critical:'bg-red-700', high:'bg-rose-600', medium:'bg-amber-500', low:'bg-sky-500', info:'bg-slate-400'};
+const TRIAGE = {new:['New','bg-slate-200 text-slate-700'], investigating:['Investigating','bg-amber-100 text-amber-800'],
+  true_positive:['True positive','bg-red-100 text-red-800'], false_positive:['False positive','bg-emerald-100 text-emerald-800'],
+  closed:['Closed','bg-slate-100 text-slate-500']};
+
+const fmt = iso => { try { return new Date(iso).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit'}); } catch { return iso; } };
+const href = (t, v) => `investigate.html?${new URLSearchParams({type:t, value:v})}`;
+function chip(t, v, count, extra=''){
+  return `<a href="${esc(href(t, v))}" data-pivot="${esc(t)}" data-value="${esc(v)}" title="${esc(LABEL[t])}: ${esc(v)}"
+      class="inline-flex items-center gap-1 max-w-full bg-white border border-slate-200 hover:border-blue-400 hover:bg-blue-50 rounded-md px-1.5 py-0.5 text-[11px] ${extra}">
+      <span>${ICON[t]||'•'}</span><span class="truncate ${t==='commandline'||t==='file'?'font-mono':''}">${esc(v)}</span>${count!=null?`<span class="text-slate-400">${count}</span>`:''}</a>`;
+}
+
+// ---- investigation trail (this tab only) ----------------------------------------------
+function trail(){ try { return JSON.parse(sessionStorage.getItem('pivotTrail') || '[]'); } catch { return []; } }
+function saveTrail(t){ try { sessionStorage.setItem('pivotTrail', JSON.stringify(t.slice(-12))); } catch {} }
+function renderTrail(cur){
+  const t = trail();
+  if (!t.length) { $('#trail').innerHTML = ''; return; }
+  $('#trail').innerHTML = '<span class="text-slate-400 font-semibold mr-1">Path:</span>' +
+    t.map((e, i) => `<span class="arrow inline-flex">${chip(e.type, e.value, null,
+        cur && e.type===cur.type && e.value===cur.value ? 'ring-2 ring-blue-400' : '')}</span>`).join('') +
+    '<button id="clear-trail" class="ml-2 text-slate-400 hover:text-slate-700 underline">clear</button>';
+  $('#clear-trail').onclick = () => { saveTrail([]); renderTrail(cur); };
+}
+
+// ---- search with suggestions -----------------------------------------------------------
+let sugTimer;
+$('#q').addEventListener('input', () => {
+  clearTimeout(sugTimer);
+  sugTimer = setTimeout(async () => {
+    const q = $('#q').value.trim();
+    if (q.length < 2) { $('#suggest').classList.add('hidden'); return; }
+    try {
+      const d = await (await fetch(`${API}/api/entities/search?${new URLSearchParams({q, hours:$('#hours').value})}`)).json();
+      const r = d.results || [];
+      $('#suggest').innerHTML = r.length ? r.map(x => `
+        <a href="${esc(href(x.type, x.value))}" data-pivot="${esc(x.type)}" data-value="${esc(x.value)}" class="flex items-center gap-2 px-3 py-1.5 hover:bg-blue-50">
+          <span>${ICON[x.type]}</span><span class="text-[10px] uppercase font-bold text-slate-400 w-20 shrink-0">${esc(LABEL[x.type])}</span>
+          <span class="truncate ${x.type==='commandline'||x.type==='file'?'font-mono text-xs':''}">${esc(x.value)}</span>
+          <span class="ml-auto text-xs text-slate-400">${x.count}</span></a>`).join('')
+        : '<div class="px-3 py-2 text-slate-400">Nothing seen with that in this window.</div>';
+      $('#suggest').classList.remove('hidden');
+    } catch { /* API down: the main view will say so */ }
+  }, 180);
+});
+document.addEventListener('click', e => { if (!e.target.closest('#suggest') && e.target !== $('#q')) $('#suggest').classList.add('hidden'); });
+
+// ---- pivoting ---------------------------------------------------------------------------
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-pivot]');
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;      // let modified clicks open a new tab
+  e.preventDefault();
+  pivot(a.dataset.pivot, a.dataset.value, true);
+});
+window.addEventListener('popstate', () => { const p = new URLSearchParams(location.search); if (p.get('type')) pivot(p.get('type'), p.get('value'), false); });
+
+function pivot(type, value, push){
+  $('#suggest').classList.add('hidden'); $('#q').value = '';
+  if (push) history.pushState({}, '', href(type, value));
+  const t = trail().filter(e => !(e.type === type && e.value === value)); t.push({type, value}); saveTrail(t);
+  load(type, value);
+}
+
+async function load(type, value){
+  renderTrail({type, value});
+  $('#main').innerHTML = '<div class="text-center text-slate-400 py-10 text-sm">◌ Gathering everything about it…</div>';
+  let v;
+  try {
+    const q = new URLSearchParams({type, value, hours:$('#hours').value, suppressed: $('#suppressed').checked ? '1' : '0'});
+    v = await (await fetch(`${API}/api/entity?${q}`)).json();
+  } catch { $('#main').innerHTML = '<div class="text-center text-red-500 py-10 text-sm">Could not reach the validation API on :8082.</div>'; return; }
+  if (v.error) { $('#main').innerHTML = `<div class="text-center text-red-500 py-10 text-sm">${esc(v.error)}</div>`; return; }
+  document.title = `Investigate · ${value}`;
+  if (!v.alert_count) {
+    $('#main').innerHTML = `<div class="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500">${ICON[type]} <b>${esc(value)}</b> doesn't appear in any alert in this window. Try a longer window${$('#suppressed').checked ? '' : ' or include suppressed alerts'}.</div>`;
+    return;
+  }
+  const kv = o => Object.entries(o||{}).sort((a,b)=>b[1]-a[1]).map(([k,n]) => `${esc(TRIAGE[k]?.[0] || k)} ${n}`).join(' · ');
+  const tl = v.timeline.map(a => {
+    const ents = a.entities.filter(([t, val]) => !(t === type && val === value) && t !== 'host' && t !== 'technique');
+    return `<li class="relative pl-5 pb-3 border-l-2 border-slate-200 last:border-transparent">
+      <span class="absolute -left-[7px] top-1 w-3 h-3 rounded-full ${SEV[a.severity]||SEV.info} ring-2 ring-white"></span>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="font-mono text-slate-500">${esc(fmt(a.at))}</span>
+        <span class="font-bold px-1.5 py-0.5 rounded text-[10px] ${a.source==='Suricata'?'bg-cyan-100 text-cyan-700':'bg-indigo-100 text-indigo-700'}">${esc(a.source)}</span>
+        ${a.techniques.map(t => chip('technique', t)).join(' ')}
+        <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded ${TRIAGE[a.triage_status]?.[1]||''}">${esc(TRIAGE[a.triage_status]?.[0]||a.triage_status)}</span>
+        ${a.suppressed ? '<span class="text-[10px] text-slate-400 border border-dashed border-slate-300 rounded px-1">suppressed</span>' : ''}
+        <a href="dashboard.html?alert=${encodeURIComponent(a.alert_id)}" class="ml-auto text-[11px] text-blue-600 hover:underline">open alert ↗</a>
+      </div>
+      <div class="text-sm font-semibold text-slate-800 mt-0.5">${esc(a.rule_name)}</div>
+      <div class="flex flex-wrap gap-1 mt-1">${ents.slice(0, 8).map(([t, val]) => chip(t, val)).join('')}</div>
+    </li>`; }).join('');
+  const related = Object.entries(v.related || {}).map(([t, items]) => `
+    <div><div class="text-[10px] font-bold uppercase text-slate-400 mb-1">${ICON[t]} ${esc(LABEL[t])}</div>
+      <div class="flex flex-col gap-1">${items.map(x => chip(t, x.value, x.count, 'w-full')).join('')}</div></div>`).join('');
+  const incs = (v.incidents || []).map(i => `
+    <a href="incidents.html?q=${encodeURIComponent(i.id)}" class="block border border-slate-200 rounded-lg p-2 hover:border-blue-400 hover:bg-blue-50">
+      <div class="flex items-center gap-2 text-xs"><span class="text-white font-bold uppercase text-[10px] px-1.5 rounded ${SEV[i.severity]||SEV.info}">${esc(i.severity)}</span>
+        <span class="font-mono font-semibold">${esc(i.id)}</span><span class="ml-auto ${i.resolved?'text-emerald-600':'text-blue-600'} font-semibold">${i.resolved?'resolved':'open'}</span></div>
+      <div class="text-[11px] text-slate-500 mt-0.5">${esc(i.actor)} · ${i.involved}/${i.alert_count} alerts · ${esc(fmt(i.start))}</div>
+      <div class="text-[11px] text-slate-500">${esc((i.tactics||[]).join(' → ') || 'no ATT&CK tactic')}</div></a>`).join('');
+  $('#main').innerHTML = `
+    <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 mb-3">
+      <div class="flex flex-wrap items-start gap-4">
+        <div class="text-4xl">${ICON[type]||'•'}</div>
+        <div class="flex-1 min-w-[16rem]">
+          <div class="text-[11px] font-bold uppercase text-slate-400">${esc(LABEL[type]||type)}</div>
+          <div class="text-xl font-black text-slate-900 break-all ${type==='commandline'||type==='file'?'font-mono text-base':''}">${esc(value)}</div>
+          <div class="text-xs text-slate-500 mt-1">${v.alert_count} alerts · first ${esc(fmt(v.first_seen))} · last ${esc(fmt(v.last_seen))} · ${esc(Object.entries(v.sources).map(([s,n])=>`${s} ${n}`).join(' · '))}</div>
+          <div class="text-xs text-slate-500">Triage: ${kv(v.triage)}</div>
+        </div>
+        ${type==='technique' ? `<a href="https://attack.mitre.org/techniques/${esc(value.replace('.','/'))}/" target="_blank" rel="noopener" class="text-xs text-blue-600 hover:underline">ATT&CK page ↗</a>` : ''}
+      </div>
+      <div class="flex flex-wrap items-center gap-y-1 mt-3">${(v.tactics||[]).map(t => `<span class="arrow inline-flex"><span class="text-[11px] font-bold px-2 py-0.5 rounded-md border ${TACTIC_STYLE[t]||''}">${esc(t)}</span></span>`).join('') || '<span class="text-xs text-slate-400 italic">no ATT&CK tactic on these alerts</span>'}</div>
+    </section>
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+      <section class="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+        <h2 class="text-sm font-bold text-slate-700 mb-3">Timeline <span class="font-normal text-slate-400">(oldest first${v.timeline_truncated ? `, last ${v.timeline.length} of ${v.alert_count}` : ''})</span></h2>
+        <ol>${tl}</ol>
+      </section>
+      <div class="flex flex-col gap-3">
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+          <h2 class="text-sm font-bold text-slate-700 mb-2">Seen together with <span class="font-normal text-slate-400">— pivot next</span></h2>
+          <div class="flex flex-col gap-3">${related || '<span class="text-xs text-slate-400">Nothing else.</span>'}</div>
+        </section>
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+          <h2 class="text-sm font-bold text-slate-700 mb-2">Incidents (${(v.incidents||[]).length})</h2>
+          <div class="flex flex-col gap-1.5 max-h-96 overflow-y-auto">${incs || '<span class="text-xs text-slate-400">None.</span>'}</div>
+        </section>
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+          <h2 class="text-sm font-bold text-slate-700 mb-2">Techniques</h2>
+          <div class="flex flex-col gap-1">${(v.techniques||[]).map(t => `<div class="flex items-center gap-2 text-xs">${chip('technique', t.id, t.count)}<span class="truncate text-slate-600">${esc(t.name)}</span></div>`).join('') || '<span class="text-xs text-slate-400">None.</span>'}</div>
+        </section>
+      </div>
+    </div>`;
+}
+
+const reloadCurrent = () => { const p = new URLSearchParams(location.search); if (p.get('type')) load(p.get('type'), p.get('value')); };
+$('#hours').addEventListener('change', reloadCurrent);
+$('#suppressed').addEventListener('change', reloadCurrent);
+{ const p = new URLSearchParams(location.search); if (p.get('type') && p.get('value')) pivot(p.get('type'), p.get('value'), false); else renderTrail(null); }
+</script>
+</body>
+</html>

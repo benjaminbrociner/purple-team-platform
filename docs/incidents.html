@@ -35,6 +35,7 @@
             </label>
             <button id="autoclose" disabled class="px-2.5 py-1 text-xs font-bold rounded-md bg-indigo-600 hover:bg-indigo-700 text-white disabled:bg-slate-200 disabled:text-slate-400" title="Close untriaged detections proven to be your own offensive-engine simulations">Auto-close simulations</button>
             <a href="dashboard.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Alert queue</a>
+            <a href="investigate.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Investigate</a>
             <a href="attack-map.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">ATT&CK Map</a>
             <span id="ws" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-500" title="Live triage channel (:8765)">offline</span>
         </div>
@@ -176,7 +177,9 @@ function card(i){
         <span class="px-2 py-0.5 rounded-md text-[11px] font-bold ${i.resolved?'bg-emerald-100 text-emerald-700':'bg-blue-100 text-blue-700'}">${i.resolved?'Resolved':'Open · '+i.open_count}</span>
         ${simBadge(i.attribution)}
         <div class="flex-1 min-w-[12rem]">
-          <div class="font-bold text-slate-800 text-sm">${kind} ${esc(i.actor)} <span class="text-slate-400 font-mono text-xs font-normal">${esc(i.id)}</span></div>
+          <div class="font-bold text-slate-800 text-sm">${kind} ${i.actor_entity
+              ? `<a href="investigate.html?${new URLSearchParams(i.actor_entity)}" target="_blank" rel="noopener" class="hover:text-blue-600 hover:underline" title="Investigate this actor">${esc(i.actor)}</a>`
+              : esc(i.actor)} <span class="text-slate-400 font-mono text-xs font-normal">${esc(i.id)}</span></div>
           <div class="text-[11px] text-slate-500 mt-0.5">${esc(i.alert_count)} alerts · ${fmtDur(i.duration_s)} · ${fmtTime(i.start)} → ${fmtTime(i.end)} · ${esc(srcs)}</div>
         </div>
         ${triageBar(i.triage, i.alert_count)}
@@ -416,6 +419,7 @@ $('#bulk-btns').innerHTML = BULK_BTN.map(([s, l]) =>
 $('#bulk-btns').addEventListener('click', e => { const b = e.target.closest('[data-bulk]'); if (b) bulkApply(b.dataset.bulk); });
 $('#bulk-clear').addEventListener('click', clearSelection);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && selected.size && document.activeElement !== $('#bulk-note')) clearSelection(); });
+{ const q = new URLSearchParams(location.search).get('q'); if (q) $('#f-q').value = q; }   // deep link from Investigate
 load();
 </script>
 </body>

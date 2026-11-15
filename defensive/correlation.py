@@ -91,6 +91,18 @@ def _actor_of(source, payload):
     return "host", f"host:{host}:{actor}", f"host · {host} · {who}"
 
 
+def _actor_entity(actor_key):
+    """The pivot (entities.py) for an incident's actor: the external IP, or the login user."""
+    kind, _, rest = actor_key.partition(":")
+    if kind == "net":
+        return {"type": "ip", "value": rest}
+    host, _, actor = rest.partition(":")
+    if actor in ("", "system"):
+        return {"type": "host", "value": host}
+    from defensive.entities import username
+    return {"type": "user", "value": username(actor)}
+
+
 def _parse_time(s):
     if not s:
         return None
@@ -207,6 +219,7 @@ def _incident(actor_label, actor_kind, members, catalog, exec_index):
     return {
         "id": "INC-" + hashlib.sha1(sig.encode()).hexdigest()[:8],
         "actor": actor_label, "actor_kind": actor_kind,
+        "actor_entity": _actor_entity(members[0]["actor_key"]),
         "start": members[0]["at"], "end": members[-1]["at"],
         "duration_s": int((end - start).total_seconds()) if start and end else 0,
         "alert_count": len(members), "severity": worst,

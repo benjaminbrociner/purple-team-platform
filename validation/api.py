@@ -335,6 +335,29 @@ async def incident_detail(request):
         return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
 
 
+async def entity(request):
+    """Everything about one entity: timeline, incidents, techniques, co-occurring entities."""
+    from defensive.entities import TYPES, entity_view
+    etype, value = request.query.get("type", ""), request.query.get("value", "")
+    if etype not in TYPES or not value:
+        return web.json_response({"error": f"type must be one of {', '.join(TYPES)}; value required"}, status=400)
+    return web.json_response(entity_view(etype, value, hours=_clamp(request, "hours", 168, 1, 24 * 30),
+                                         include_suppressed=request.query.get("suppressed") == "1"))
+
+
+async def entity_search(request):
+    from defensive.entities import search
+    return web.json_response({"results": search(request.query.get("q", ""), hours=_clamp(request, "hours", 168, 1, 24 * 30))})
+
+
+async def alert_entities(request):
+    from defensive.entities import alert_entities as ents
+    found = ents(request.query.get("id", ""))
+    if found is None:
+        return web.json_response({"error": "alert not found"}, status=404)
+    return web.json_response({"entities": found})
+
+
 async def navigator_layer(request):
     """Coverage as an ATT&CK Navigator layer (download)."""
     from validation.navigator import build_layer, load_report
@@ -364,6 +387,9 @@ app.router.add_get('/api/report', incident_report)
 app.router.add_get('/api/incidents', incidents)
 app.router.add_get('/api/incident', incident_detail)
 app.router.add_get('/api/navigator-layer', navigator_layer)
+app.router.add_get('/api/entity', entity)
+app.router.add_get('/api/entities/search', entity_search)
+app.router.add_get('/api/alert-entities', alert_entities)
 
 if __name__ == '__main__':
     web.run_app(app, host=BIND_HOST, port=8082)
