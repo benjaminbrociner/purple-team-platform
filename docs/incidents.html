@@ -36,6 +36,7 @@
             <button id="autoclose" disabled class="px-2.5 py-1 text-xs font-bold rounded-md bg-indigo-600 hover:bg-indigo-700 text-white disabled:bg-slate-200 disabled:text-slate-400" title="Close untriaged detections proven to be your own offensive-engine simulations">Auto-close simulations</button>
             <a href="dashboard.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Alert queue</a>
             <a href="investigate.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Investigate</a>
+            <a href="cases.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Cases</a>
             <a href="attack-map.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">ATT&CK Map</a>
             <span id="ws" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-500" title="Live triage channel (:8765)">offline</span>
         </div>
@@ -82,6 +83,7 @@
             <input type="checkbox" id="bulk-only-new" checked class="accent-blue-400"> only untriaged alerts
         </label>
         <span id="bulk-btns" class="flex gap-1.5"></span>
+        <button id="bulk-case" class="text-xs font-bold px-2.5 py-1 rounded bg-blue-500 hover:bg-blue-400" title="Merge the selected incidents into one case">Open case</button>
         <button id="bulk-clear" class="text-xs text-slate-300 hover:text-white underline ml-1" title="Esc">Clear</button>
     </div>
     <div id="toast" class="hidden fixed top-4 right-4 z-50 bg-emerald-600 text-white text-sm font-semibold px-4 py-2 rounded-lg shadow-lg"></div>
@@ -183,6 +185,7 @@ function card(i){
           <div class="text-[11px] text-slate-500 mt-0.5">${esc(i.alert_count)} alerts · ${fmtDur(i.duration_s)} · ${fmtTime(i.start)} → ${fmtTime(i.end)} · ${esc(srcs)}</div>
         </div>
         ${triageBar(i.triage, i.alert_count)}
+        <button data-case="${esc(i.id)}" class="px-2.5 py-1 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-md" title="Escalate to a case (or open its existing case)">Case</button>
         <button data-report="${esc(i.id)}" class="px-2.5 py-1 text-xs font-bold bg-slate-700 hover:bg-slate-800 text-white rounded-md">Report</button>
       </div>
       <div class="flex flex-wrap items-center gap-y-1 mt-3">${killChain(i.tactics)}</div>
@@ -356,6 +359,16 @@ function bulkApply(status){
   selected.clear(); lastSelIdx = null; $('#bulk-note').value = '';
 }
 
+async function openCase(ids){
+  try {
+    const r = await fetch(`${API}/api/cases`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({incident_ids: ids, hours: Number($('#hours').value), gap: Number($('#gap').value)})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    location.href = `cases.html?id=${encodeURIComponent(d.case_id)}`;
+  } catch (e) { alert(`Could not open the case: ${e.message}`); }
+}
+
 function render(){
   const list = incOrder.filter(matches);
   shownIds = list.map(i => i.id);
@@ -372,6 +385,9 @@ function render(){
     b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openReport(b.dataset.report); });
   });
   document.querySelectorAll('input.sel').forEach(cb => cb.addEventListener('click', onSelClick));
+  document.querySelectorAll('[data-case]').forEach(b => b.addEventListener('click', e => {
+    e.preventDefault(); e.stopPropagation(); openCase([b.dataset.case]);
+  }));
   updateSelUI();
 }
 
@@ -418,6 +434,7 @@ $('#bulk-btns').innerHTML = BULK_BTN.map(([s, l]) =>
     closed:'bg-slate-600 hover:bg-slate-500'}[s]}">${l}</button>`).join('');
 $('#bulk-btns').addEventListener('click', e => { const b = e.target.closest('[data-bulk]'); if (b) bulkApply(b.dataset.bulk); });
 $('#bulk-clear').addEventListener('click', clearSelection);
+$('#bulk-case').addEventListener('click', () => { const ids = [...selected]; if (ids.length) openCase(ids); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && selected.size && document.activeElement !== $('#bulk-note')) clearSelection(); });
 { const q = new URLSearchParams(location.search).get('q'); if (q) $('#f-q').value = q; }   // deep link from Investigate
 load();

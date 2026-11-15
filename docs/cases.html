@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SOC Cases</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .arrow::after { content: "→"; margin: 0 .3rem; color: #94a3b8; }
+        .arrow:last-child::after { content: ""; }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans p-5 min-h-screen">
+
+    <header class="flex flex-wrap gap-3 justify-between items-center mb-4 border-b border-slate-200 bg-white p-4 rounded-xl shadow-sm">
+        <div>
+            <h1 class="text-2xl font-black tracking-tight text-blue-600">SOC Cases</h1>
+            <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Investigations: evidence, IOCs, checklist, verdict, report</p>
+        </div>
+        <nav class="flex items-center gap-4 text-xs font-semibold text-slate-600">
+            <a href="dashboard.html" class="hover:text-blue-600 hover:underline">Alert queue</a>
+            <a href="incidents.html" class="hover:text-blue-600 hover:underline">Incidents</a>
+            <a href="investigate.html" class="hover:text-blue-600 hover:underline">Investigate</a>
+            <a href="cases.html" class="text-blue-600">Cases</a>
+        </nav>
+    </header>
+
+    <div id="main"></div>
+    <div id="toast" class="hidden fixed top-4 right-4 z-50 bg-emerald-600 text-white text-sm font-semibold px-4 py-2 rounded-lg shadow-lg"></div>
+
+<script>
+const API = 'http://127.0.0.1:8082';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = iso => { if (!iso) return '–'; try { return new Date(iso).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}); } catch { return iso; } };
+const ICON = {user:'👤', process:'⚙️', commandline:'⌨️', file:'📄', ip:'🌐', domain:'🔗', host:'🖥️'};
+const SEV = {critical:'bg-red-700', high:'bg-rose-600', medium:'bg-amber-500', low:'bg-sky-500', info:'bg-slate-400'};
+const STATUS = {open:['Open','bg-blue-100 text-blue-700'], in_progress:['In progress','bg-amber-100 text-amber-800'], closed:['Closed','bg-slate-200 text-slate-600']};
+const VERDICT = {true_positive:['True positive','bg-red-100 text-red-800'], false_positive:['False positive','bg-emerald-100 text-emerald-800'],
+                 benign:['Benign (expected)','bg-teal-100 text-teal-800'], inconclusive:['Inconclusive','bg-slate-100 text-slate-700']};
+// What closing a case does to its still-open alerts.
+const VERDICT_TO_TRIAGE = {true_positive:'true_positive', false_positive:'false_positive', benign:'closed', inconclusive:'closed'};
+const TRIAGE = {new:['New','bg-slate-200 text-slate-700'], investigating:['Investigating','bg-amber-100 text-amber-800'],
+  true_positive:['True positive','bg-red-100 text-red-800'], false_positive:['False positive','bg-emerald-100 text-emerald-800'], closed:['Closed','bg-slate-100 text-slate-500']};
+const TACTIC_STYLE = {
+  'Reconnaissance':'bg-sky-100 text-sky-800 border-sky-200','Resource Development':'bg-sky-100 text-sky-800 border-sky-200',
+  'Initial Access':'bg-blue-100 text-blue-800 border-blue-200','Execution':'bg-indigo-100 text-indigo-800 border-indigo-200',
+  'Persistence':'bg-amber-100 text-amber-800 border-amber-200','Privilege Escalation':'bg-amber-100 text-amber-800 border-amber-200',
+  'Stealth':'bg-violet-100 text-violet-800 border-violet-200','Defense Impairment':'bg-violet-100 text-violet-800 border-violet-200',
+  'Credential Access':'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200','Discovery':'bg-purple-100 text-purple-800 border-purple-200',
+  'Lateral Movement':'bg-orange-100 text-orange-800 border-orange-200','Collection':'bg-orange-100 text-orange-800 border-orange-200',
+  'Command and Control':'bg-rose-100 text-rose-800 border-rose-200','Exfiltration':'bg-red-100 text-red-800 border-red-200',
+  'Impact':'bg-red-200 text-red-900 border-red-300'};
+const pill = ([label, cls]) => `<span class="text-[11px] font-bold px-2 py-0.5 rounded-md ${cls}">${esc(label)}</span>`;
+
+function toast(text, bad){ const t = $('#toast'); t.textContent = text; t.className = `fixed top-4 right-4 z-50 text-white text-sm font-semibold px-4 py-2 rounded-lg shadow-lg ${bad ? 'bg-red-600' : 'bg-emerald-600'}`;
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 4000); }
+async function post(path, body){
+  const r = await fetch(API + path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  const d = await r.json(); if (!r.ok) throw new Error(d.error || r.statusText); return d;
+}
+
+// ---- list ---------------------------------------------------------------------------
+async function showList(status){
+  $('#main').innerHTML = '<div class="text-center text-slate-400 py-10 text-sm">Loading…</div>';
+  let d; try { d = await (await fetch(`${API}/api/cases${status ? '?status=' + status : ''}`)).json(); }
+  catch { $('#main').innerHTML = '<div class="text-center text-red-500 py-10 text-sm">Could not reach the validation API on :8082.</div>'; return; }
+  const tabs = [['','All'],['open','Open'],['in_progress','In progress'],['closed','Closed']].map(([k,l]) =>
+    `<a href="cases.html${k ? '?status=' + k : ''}" class="px-3 py-1 rounded-lg text-xs font-bold ${k === (status||'') ? 'bg-blue-600 text-white' : 'bg-white text-slate-600 border border-slate-200 hover:border-blue-400'}">${l}</a>`).join('');
+  const rows = d.cases.map(c => `
+    <tr class="border-t border-slate-100 hover:bg-blue-50 cursor-pointer" onclick="location.href='cases.html?id=${encodeURIComponent(c.case_id)}'">
+      <td class="py-2 px-3 font-mono text-xs font-bold">${esc(c.case_id)}</td>
+      <td class="py-2 px-3 text-sm font-semibold text-slate-800">${esc(c.title)}</td>
+      <td class="py-2 px-3">${pill(STATUS[c.status] || [c.status,''])}</td>
+      <td class="py-2 px-3"><span class="text-white text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${SEV[c.severity]||SEV.info}">${esc(c.severity)}</span></td>
+      <td class="py-2 px-3">${c.verdict ? pill(VERDICT[c.verdict]) : '<span class="text-xs text-slate-400">–</span>'}</td>
+      <td class="py-2 px-3 text-xs text-right">${c.alert_count}</td>
+      <td class="py-2 px-3 text-xs text-right">${c.iocs}</td>
+      <td class="py-2 px-3"><div class="flex items-center gap-2"><div class="w-20 h-1.5 bg-slate-100 rounded-full overflow-hidden"><div class="h-full bg-emerald-500" style="width:${c.tasks_total ? 100*c.tasks_done/c.tasks_total : 0}%"></div></div><span class="text-[11px] text-slate-500">${c.tasks_done}/${c.tasks_total}</span></div></td>
+      <td class="py-2 px-3 text-xs text-slate-500">${esc(fmt(c.updated_at))}</td>
+    </tr>`).join('');
+  $('#main').innerHTML = `
+    <div class="flex items-center gap-2 mb-3">${tabs}</div>
+    <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+      ${d.cases.length ? `<table class="w-full"><thead><tr class="text-[10px] uppercase text-slate-400 text-left">
+        <th class="py-2 px-3">Case</th><th class="px-3">Title</th><th class="px-3">Status</th><th class="px-3">Severity</th><th class="px-3">Verdict</th>
+        <th class="px-3 text-right">Alerts</th><th class="px-3 text-right">IOCs</th><th class="px-3">Checklist</th><th class="px-3">Updated</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div class="p-10 text-center text-sm text-slate-400">No cases${status ? ' with this status' : ''} yet. Open one from an incident: the <b>Case</b> button on an incident card, or select several incidents and use <b>Open case</b>.</div>`}
+    </div>`;
+}
+
+// ---- detail -------------------------------------------------------------------------
+let current = null;
+async function showCase(id){
+  let c;
+  try { const r = await fetch(`${API}/api/case?id=${encodeURIComponent(id)}`); c = await r.json(); if (!r.ok) throw new Error(c.error); }
+  catch (e) { $('#main').innerHTML = `<div class="text-center text-red-500 py-10 text-sm">${esc(e.message || 'Could not reach the validation API on :8082.')}</div>`; return; }
+  current = c; document.title = `${c.case_id} · ${c.title}`;
+  const closed = c.status === 'closed';
+  const timeline = [...c.events.map(e => ({at: e.at, kind: e.kind, text: e.text})),
+                    ...c.alerts.map(a => ({at: a.at, alert: a}))].sort((x, y) => x.at < y.at ? -1 : x.at > y.at ? 1 : 0);
+  const tl = timeline.map(t => t.alert ? `
+      <li class="relative pl-5 pb-2.5 border-l-2 border-slate-200">
+        <span class="absolute -left-[6px] top-1.5 w-2.5 h-2.5 rounded-full ${SEV[t.alert.severity]||SEV.info}"></span>
+        <div class="flex flex-wrap items-center gap-2 text-xs"><span class="font-mono text-slate-400">${esc(fmt(t.at))}</span>
+          <span class="font-semibold text-slate-700">${esc(t.alert.rule_name)}</span>
+          <span class="font-mono text-[11px] text-slate-500">${esc(t.alert.techniques.join(', '))}</span>
+          ${pill(TRIAGE[t.alert.triage_status] || [t.alert.triage_status,''])}
+          <a class="ml-auto text-[11px] text-blue-600 hover:underline" href="dashboard.html?alert=${encodeURIComponent(t.alert.alert_id)}" target="_blank" rel="noopener">open ↗</a></div></li>` : `
+      <li class="relative pl-5 pb-2.5 border-l-2 border-blue-300">
+        <span class="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-blue-600 ring-2 ring-white"></span>
+        <div class="text-xs"><span class="font-mono text-slate-400">${esc(fmt(t.at))}</span>
+          <span class="ml-1 text-[10px] font-bold uppercase text-blue-700">${esc(t.kind)}</span></div>
+        <div class="text-sm ${t.kind === 'note' ? 'bg-blue-50 border border-blue-100 rounded-lg px-2 py-1 mt-0.5 whitespace-pre-wrap' : 'text-slate-700'}">${esc(t.text)}</div></li>`).join('');
+  const obsByType = {};
+  c.observables.forEach(o => (obsByType[o.type] = obsByType[o.type] || []).push(o));
+  const obs = Object.entries(obsByType).map(([t, list]) => `
+    <div class="mb-3"><div class="text-[10px] font-bold uppercase text-slate-400 mb-1">${ICON[t]||''} ${esc(t)}</div>
+      ${list.slice(0, 15).map(o => `
+        <div class="flex items-center gap-1.5 py-0.5 text-xs ${o.ioc ? 'bg-red-50 -mx-1 px-1 rounded' : ''}">
+          <button data-ioc="${esc(o.type)}" data-value="${esc(o.value)}" data-on="${o.ioc ? 1 : 0}" title="${o.ioc ? 'Unflag' : 'Flag as an indicator of compromise'}"
+                  class="shrink-0 w-5 h-5 rounded border ${o.ioc ? 'bg-red-600 border-red-600 text-white' : 'border-slate-300 text-slate-300 hover:text-red-500 hover:border-red-400'}">⚑</button>
+          <a href="investigate.html?${new URLSearchParams({type:o.type, value:o.value})}" target="_blank" rel="noopener"
+             class="truncate hover:text-blue-600 hover:underline ${t === 'commandline' || t === 'file' ? 'font-mono' : ''}" title="${esc(o.value)}">${esc(o.value)}</a>
+          <span class="ml-auto text-slate-400">${o.count}</span></div>
+        ${o.ioc && o.note ? `<div class="text-[11px] text-red-700 pl-7 -mt-0.5 mb-0.5">${esc(o.note)}</div>` : ''}`).join('')}
+      ${list.length > 15 ? `<div class="text-[11px] text-slate-400">+${list.length - 15} more</div>` : ''}</div>`).join('');
+  const pct = c.progress.total ? Math.round(100 * c.progress.done / c.progress.total) : 0;
+  const triageCls = v => VERDICT_TO_TRIAGE[v];
+  $('#main').innerHTML = `
+    <a href="cases.html" class="text-xs text-blue-600 hover:underline">← All cases</a>
+    <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 mt-2 mb-3">
+      <div class="flex flex-wrap items-start gap-3">
+        <div class="flex-1 min-w-[18rem]">
+          <div class="flex items-center gap-2 text-xs"><span class="font-mono font-bold text-slate-500">${esc(c.case_id)}</span>
+            ${pill(STATUS[c.status])} ${c.verdict ? pill(VERDICT[c.verdict]) : ''}
+            <span class="text-slate-400">opened ${esc(fmt(c.created_at))}${c.closed_at ? ' · closed ' + esc(fmt(c.closed_at)) : ''}</span></div>
+          <input id="title" value="${esc(c.title)}" ${closed ? 'disabled' : ''} class="w-full text-xl font-black text-slate-900 mt-1 bg-transparent border-b border-transparent hover:border-slate-200 focus:border-blue-400 focus:outline-none">
+          <div class="text-xs text-slate-500 mt-1">${c.alerts.length} alerts · ${esc(fmt(c.window.start))} → ${esc(fmt(c.window.end))} · from
+            ${c.source_incidents.split(',').map(i => `<a class="font-mono text-blue-600 hover:underline" href="incidents.html?q=${encodeURIComponent(i)}">${esc(i)}</a>`).join(', ')}</div>
+          <div class="text-xs text-slate-500">Alert triage: ${Object.entries(c.triage).map(([k, n]) => `${esc(TRIAGE[k]?.[0] || k)} ${n}`).join(' · ')}</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="text-xs text-slate-500">Status <select id="status" ${closed ? 'disabled' : ''} class="ml-1 bg-slate-50 border border-slate-300 rounded px-1.5 py-1 text-xs font-semibold">
+            ${['open','in_progress'].concat(closed ? ['closed'] : []).map(s => `<option value="${s}" ${s === c.status ? 'selected' : ''}>${STATUS[s][0]}</option>`).join('')}</select></label>
+          <label class="text-xs text-slate-500">Severity <select id="severity" ${closed ? 'disabled' : ''} class="ml-1 bg-slate-50 border border-slate-300 rounded px-1.5 py-1 text-xs font-semibold">
+            ${['critical','high','medium','low','info'].map(s => `<option ${s === c.severity ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+          <a href="${API}/api/case/report?id=${encodeURIComponent(c.case_id)}" target="_blank" rel="noopener" class="px-2.5 py-1 text-xs font-bold bg-slate-700 hover:bg-slate-800 text-white rounded-md">Report</a>
+          <a href="${API}/api/case/report?id=${encodeURIComponent(c.case_id)}&download=1" class="px-2.5 py-1 text-xs font-bold bg-white border border-slate-300 hover:border-slate-500 rounded-md">Download .md</a>
+          ${closed ? `<button id="reopen" class="px-2.5 py-1 text-xs font-bold bg-white border border-blue-300 text-blue-700 rounded-md">Reopen</button>`
+                   : `<button id="close-open" class="px-2.5 py-1 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-md">Close case…</button>`}
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-y-1 mt-3">${c.tactics.map(t => `<span class="arrow inline-flex"><span class="text-[11px] font-bold px-2 py-0.5 rounded-md border ${TACTIC_STYLE[t]||''}">${esc(t)}</span></span>`).join('') || '<span class="text-xs italic text-slate-400">no ATT&CK tactic</span>'}</div>
+      ${c.summary ? `<div class="mt-3 text-sm bg-slate-50 border border-slate-200 rounded-lg p-3 whitespace-pre-wrap"><div class="text-[10px] font-bold uppercase text-slate-400 mb-1">Summary</div>${esc(c.summary)}</div>` : ''}
+      <div id="close-panel" class="hidden mt-3 border border-blue-200 bg-blue-50/50 rounded-lg p-3">
+        <div class="text-sm font-bold text-slate-700 mb-2">Close the case</div>
+        <div class="flex flex-wrap gap-3 mb-2 text-sm">${Object.entries(VERDICT).map(([k, [l]]) =>
+          `<label class="flex items-center gap-1.5 cursor-pointer"><input type="radio" name="verdict" value="${k}" ${c.verdict === k ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</div>
+        <textarea id="summary" rows="4" placeholder="Summary: what happened, the impact, what was done (required)" class="w-full text-sm border border-slate-300 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-blue-400">${esc(c.summary || '')}</textarea>
+        <label class="flex items-center gap-2 text-xs text-slate-600 mt-1 ${c.open_alert_ids.length ? '' : 'hidden'}"><input type="checkbox" id="triage-alerts" checked>
+          Also set the <b>${c.open_alert_ids.length}</b> alerts still open in this case to the matching triage (<span id="triage-preview">–</span>)</label>
+        <div class="flex gap-2 mt-2"><button id="close-confirm" class="px-3 py-1.5 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-md">Close case</button>
+          <button id="close-cancel" class="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:underline">Cancel</button></div>
+      </div>
+    </section>
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+      <div class="lg:col-span-2 flex flex-col gap-3">
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+          <div class="flex items-center gap-3 mb-2"><h2 class="text-sm font-bold text-slate-700">Investigation checklist</h2>
+            <div class="flex-1 h-1.5 bg-slate-100 rounded-full overflow-hidden"><div class="h-full bg-emerald-500" style="width:${pct}%"></div></div>
+            <span class="text-xs text-slate-500">${c.progress.done}/${c.progress.total}</span></div>
+          <div class="flex flex-col gap-1">${c.tasks.map(t => `
+            <label class="flex items-start gap-2 text-sm py-0.5 cursor-pointer ${t.done ? 'text-slate-400 line-through' : 'text-slate-700'}" title="${esc(t.detail)}">
+              <input type="checkbox" data-task="${t.task_id}" ${t.done ? 'checked' : ''} ${closed ? 'disabled' : ''} class="mt-1 accent-emerald-600">
+              <span>${esc(t.title)}${t.detail ? `<span class="block text-[11px] text-slate-400 no-underline">${esc(t.detail)}</span>` : ''}</span></label>`).join('')}</div>
+        </section>
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+          <h2 class="text-sm font-bold text-slate-700 mb-2">Timeline <span class="font-normal text-slate-400">(your notes and decisions interleaved with the alerts)</span></h2>
+          ${closed ? '' : `<div class="flex gap-2 mb-3"><textarea id="note" rows="2" placeholder="Add a note: what you checked, what you found, what you concluded…"
+              class="flex-1 text-sm border border-slate-300 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"></textarea>
+            <button id="add-note" class="self-end px-3 py-1.5 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-md">Add note</button></div>`}
+          <ol class="max-h-[36rem] overflow-y-auto pr-1">${tl}</ol>
+        </section>
+      </div>
+      <div class="flex flex-col gap-3">
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+          <h2 class="text-sm font-bold text-slate-700">Observables</h2>
+          <p class="text-[11px] text-slate-400 mb-2">⚑ flags an indicator of compromise for the report. Click a value to investigate it.</p>
+          ${obs || '<span class="text-xs text-slate-400">None.</span>'}
+        </section>
+        <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+          <h2 class="text-sm font-bold text-slate-700 mb-2">ATT&CK techniques</h2>
+          ${c.techniques.map(t => `<div class="flex items-center gap-2 text-xs py-0.5"><a class="font-mono font-semibold text-blue-600 hover:underline" target="_blank" rel="noopener"
+             href="https://attack.mitre.org/techniques/${esc(t.id.replace('.', '/'))}/">${esc(t.id)}</a><span class="truncate text-slate-600">${esc(t.name)}</span><span class="ml-auto text-slate-400">${t.count}</span></div>`).join('') || '<span class="text-xs text-slate-400">None.</span>'}
+        </section>
+      </div>
+    </div>`;
+  wire(c);
+}
+
+function wire(c){
+  const save = async (fields, msg) => { try { await post('/api/case/update', {id: c.case_id, ...fields}); toast(msg); showCase(c.case_id); } catch (e) { toast(e.message, true); } };
+  $('#title') && $('#title').addEventListener('change', e => save({title: e.target.value.trim() || c.title}, 'Title saved'));
+  $('#status') && $('#status').addEventListener('change', e => save({status: e.target.value}, 'Status updated'));
+  $('#severity') && $('#severity').addEventListener('change', e => save({severity: e.target.value}, 'Severity updated'));
+  $('#reopen') && $('#reopen').addEventListener('click', () => save({status: 'in_progress'}, 'Case reopened'));
+  $('#add-note') && $('#add-note').addEventListener('click', async () => {
+    const text = $('#note').value.trim(); if (!text) return;
+    try { await post('/api/case/note', {id: c.case_id, text}); showCase(c.case_id); } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll('[data-task]').forEach(cb => cb.addEventListener('change', async () => {
+    try { await post('/api/case/task', {id: c.case_id, task_id: Number(cb.dataset.task), done: cb.checked}); showCase(c.case_id); } catch (e) { toast(e.message, true); }
+  }));
+  document.querySelectorAll('[data-ioc]').forEach(b => b.addEventListener('click', async () => {
+    const on = b.dataset.on !== '1';
+    const note = on ? prompt(`Why is ${b.dataset.value} an indicator of compromise? (optional)`, '') : '';
+    if (note === null) return;
+    try { await post('/api/case/observable', {id: c.case_id, type: b.dataset.ioc, value: b.dataset.value, ioc: on, note}); showCase(c.case_id); } catch (e) { toast(e.message, true); }
+  }));
+  const panel = $('#close-panel');
+  const preview = () => { const v = document.querySelector('input[name=verdict]:checked')?.value; $('#triage-preview').textContent = v ? TRIAGE[VERDICT_TO_TRIAGE[v]][0] : 'pick a verdict'; };
+  $('#close-open') && $('#close-open').addEventListener('click', () => { panel.classList.remove('hidden'); preview(); $('#summary').focus(); });
+  $('#close-cancel') && $('#close-cancel').addEventListener('click', () => panel.classList.add('hidden'));
+  document.querySelectorAll('input[name=verdict]').forEach(r => r.addEventListener('change', preview));
+  $('#close-confirm') && $('#close-confirm').addEventListener('click', async () => {
+    const verdict = document.querySelector('input[name=verdict]:checked')?.value;
+    const summary = $('#summary').value.trim();
+    if (!verdict) { toast('Pick a verdict', true); return; }
+    if (summary.length < 15) { toast('Write a summary (what happened, impact, what was done)', true); return; }
+    const triageAlerts = $('#triage-alerts').checked && c.open_alert_ids.length;
+    try {
+      await post('/api/case/update', {id: c.case_id, verdict, summary, status: 'closed'});
+      if (triageAlerts) await triageOverWS(c.open_alert_ids, VERDICT_TO_TRIAGE[verdict], `Case ${c.case_id} closed: ${VERDICT[verdict][0]}. ${summary}`.slice(0, 5000));
+      toast(`Closed ${c.case_id}` + (triageAlerts ? ` and triaged ${c.open_alert_ids.length} alerts` : ''));
+      showCase(c.case_id);
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+// Alert triage goes through the defensive WebSocket, like everywhere else, so open
+// dashboards update live. Resolves when the server confirmed every alert (or after a timeout).
+function triageOverWS(ids, status, notes){
+  return new Promise((resolve, reject) => {
+    let ws; try { ws = new WebSocket('ws://127.0.0.1:8765'); } catch { reject(new Error('Live triage channel (:8765) unavailable')); return; }
+    let left = ids.length;
+    const done = () => { clearTimeout(timer); try { ws.close(); } catch {} resolve(); };
+    const timer = setTimeout(done, Math.min(30000, 5000 + ids.length * 10));
+    ws.onerror = () => { clearTimeout(timer); reject(new Error('Live triage channel (:8765) offline; the case is closed but its alerts were not triaged')); };
+    ws.onopen = () => { for (let k = 0; k < ids.length; k += 1000)
+      ws.send(JSON.stringify({type: 'TRIAGE_UPDATE', alert_ids: ids.slice(k, k + 1000), status, notes})); };
+    ws.onmessage = ev => { try { const m = JSON.parse(ev.data); if (m.type === 'TRIAGE_DELTA' && ids.includes(m.alert_id) && --left <= 0) done(); } catch {} };
+  });
+}
+
+{ const p = new URLSearchParams(location.search); p.get('id') ? showCase(p.get('id')) : showList(p.get('status') || ''); }
+</script>
+</body>
+</html>

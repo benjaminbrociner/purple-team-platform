@@ -358,6 +358,91 @@ async def alert_entities(request):
     return web.json_response({"entities": found})
 
 
+# ---- cases (defensive/cases.py) ------------------------------------------------------
+
+def _int(v, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+async def _case_call(fn, *args, **kwargs):
+    """Run a case operation; map its errors to HTTP and answer with the updated case."""
+    from defensive import cases
+    try:
+        fn(*args, **kwargs)
+        return web.json_response(cases.get(args[0]))
+    except KeyError as e:
+        return web.json_response({"error": str(e).strip("'\"")}, status=404)
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=400)
+
+
+async def cases_list(request):
+    from defensive.cases import list_cases
+    return web.json_response({"cases": list_cases(request.query.get("status") or None)})
+
+
+async def case_create(request):
+    from defensive.cases import create_from_incidents
+    body = await request.json()
+    ids = [str(x) for x in (body.get("incident_ids") or [])][:500]
+    if not ids:
+        return web.json_response({"error": "incident_ids required"}, status=400)
+    try:
+        case_id, created = create_from_incidents(ids, hours=_int(body.get("hours"), 168, 1, 24 * 30),
+                                                 gap=_int(body.get("gap"), 10, 1, 240))
+    except KeyError as e:
+        return web.json_response({"error": str(e).strip("'\"")}, status=404)
+    return web.json_response({"case_id": case_id, "created": created})
+
+
+async def case_get(request):
+    from defensive.cases import get
+    try:
+        return web.json_response(get(request.query.get("id", "")))
+    except KeyError as e:
+        return web.json_response({"error": str(e).strip("'\"")}, status=404)
+
+
+async def case_update(request):
+    from defensive.cases import update
+    b = await request.json()
+    fields = {k: b[k] for k in ("title", "status", "severity", "verdict", "summary") if k in b}
+    return await _case_call(update, str(b.get("id", "")), **fields)
+
+
+async def case_note(request):
+    from defensive.cases import add_note
+    b = await request.json()
+    return await _case_call(add_note, str(b.get("id", "")), str(b.get("text", "")))
+
+
+async def case_task(request):
+    from defensive.cases import set_task
+    b = await request.json()
+    return await _case_call(set_task, str(b.get("id", "")), _int(b.get("task_id"), -1, -1, 10**6), bool(b.get("done")))
+
+
+async def case_observable(request):
+    from defensive.cases import set_observable
+    b = await request.json()
+    return await _case_call(set_observable, str(b.get("id", "")), str(b.get("type", "")), str(b.get("value", "")),
+                            bool(b.get("ioc")), b.get("note"))
+
+
+async def case_report(request):
+    from defensive.cases import report
+    case_id = request.query.get("id", "")
+    try:
+        md = report(case_id)
+    except KeyError as e:
+        return web.json_response({"error": str(e).strip("'\"")}, status=404)
+    headers = {"Content-Disposition": f'attachment; filename="{case_id}.md"'} if request.query.get("download") else {}
+    return web.Response(text=md, content_type="text/markdown", headers=headers)
+
+
 async def navigator_layer(request):
     """Coverage as an ATT&CK Navigator layer (download)."""
     from validation.navigator import build_layer, load_report
@@ -390,6 +475,14 @@ app.router.add_get('/api/navigator-layer', navigator_layer)
 app.router.add_get('/api/entity', entity)
 app.router.add_get('/api/entities/search', entity_search)
 app.router.add_get('/api/alert-entities', alert_entities)
+app.router.add_get('/api/cases', cases_list)
+app.router.add_post('/api/cases', case_create)
+app.router.add_get('/api/case', case_get)
+app.router.add_post('/api/case/update', case_update)
+app.router.add_post('/api/case/note', case_note)
+app.router.add_post('/api/case/task', case_task)
+app.router.add_post('/api/case/observable', case_observable)
+app.router.add_get('/api/case/report', case_report)
 
 if __name__ == '__main__':
     web.run_app(app, host=BIND_HOST, port=8082)
