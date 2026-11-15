@@ -1,156 +1,296 @@
------NEED TO KNOW SETUP ALONG THE WAY----- 
-1. LM Studio needs to run on port 1234
-2. Need to configure Zeek and Suricata to listen to the right newtwork adapter .
-3. Zeek JSON Logging : You must add @load policy/tuning/json-logs.zeek to the bottom of the Zeek local.zeek configuration file before deploying it.
-4. Docker Permissions : The command sudo usermod -aG docker $USER adds your user to the Docker group, but Linux does not apply this group change to your active terminal session. 
-                        If you do not log out and log back in (or run su - $USER) immediately after that command, the subsequent Wazuh docker compose commands will fail with permission denied errors.
-------------------------------------------
+===============================================================================
+ PURPLE TEAM PLATFORM — SETUP & STARTUP
+===============================================================================
+A home SOC / purple-team lab that runs entirely on this PC. You attack your own
+host, the sensors catch it, Wazuh/Suricata rules fire, and you triage on the SOC
+dashboard — the full attack -> telemetry -> detection -> triage loop.
 
-1.Install the baseline Linux utilities, Python environments, and the auditd sensor to capture process execution.
-Bash
+Everything binds to 127.0.0.1 only. Nothing in this stack listens on the network.
 
-sudo apt-get update && sudo apt-get upgrade -y
-sudo apt-get install -y curl wget git jq software-properties-common apt-transport-https ca-certificates auditd graphviz python3-venv python3-pip
+-------------------------------------------------------------------------------
+ WHAT RUNS WHERE  (quick reference)
+-------------------------------------------------------------------------------
+  Port   Service                         What it is
+  ----   -----------------------------   ------------------------------------
+  8080   purple-hud                      Serves the dashboards (static pages)
+  8081   purple-offensive  (aiohttp)     Attack HUD API (run techniques)
+  8082   purple-validation (aiohttp)     Validation API (coverage, incidents, reports)
+  8765   purple-defensive  (websocket)   Ingests sensors, AI triage, live SOC feed
+  55000  Wazuh manager API               In Docker (single-node stack)
+  1234   LM Studio                       Local LLM for AI triage (OpenAI-compatible)
 
-# Configure auditd to track REDOPS Trace IDs
-'''
-echo "-a exit,always -F arch=b64 -S execve -k audit-wazuh-c" | sudo tee -a /etc/audit/audit.rules
-sudo auditctl -R /etc/audit/audit.rules
-'''
+  Dashboards (open in a browser once the HUD is up):
+    SOC alert queue  ->  http://127.0.0.1:8080/dashboard.html
+    Incidents        ->  http://127.0.0.1:8080/incidents.html
+    Offensive HUD    ->  http://127.0.0.1:8080/offensive.html
+    Validation HUD   ->  http://127.0.0.1:8080/validation.html
+    ATT&CK map       ->  http://127.0.0.1:8080/attack-map.html
 
-Verification: Running  will output your newly added execve rule.
-''' 
-sudo auditctl -l
-'''
 
-2.Network Sensors (Suricata & Zeek):
-Install the network intrusion detection system and metadata trackers.Bash# Install Suricata
-'''
-sudo add-apt-repository ppa:oisf/suricata-stable -y
-sudo apt-get update
-sudo apt-get install -y suricata
-sudo suricata-update
-sudo systemctl enable --now suricata
-'''
-# Install Zeek
-'''
-sudo apt-get install -y zeek zeekctl
-sudo zeekctl deploy
-'''
-Verification: Both show as running.
-'''
-sudo zeekctl status
-systemctl status suricata
-'''
+===============================================================================
+ PART A — ONE-TIME SETUP  (first install on a fresh machine)
+===============================================================================
+Run these once. If the platform is already installed, skip to PART B.
 
-3.Docker & Wazuh SIEM:
-Install Docker, allocate the required memory for the Wazuh indexer, and boot the SIEM stack.
-'''
-curl -fsSL https://get.docker.com -o get-docker.sh
+-------------------------------------------------------------------------------
+ A1. Base packages
+-------------------------------------------------------------------------------
+    sudo apt-get update && sudo apt-get upgrade -y
+    sudo apt-get install -y curl wget git jq ca-certificates \
+        auditd graphviz python3-venv python3-pip
 
-sudo sh get-docker.sh
-sudo usermod -aG docker $USER
-'''
+-------------------------------------------------------------------------------
+ A2. Host telemetry (auditd process-execution logging)
+-------------------------------------------------------------------------------
+Don't hand-write audit rules — the setup script installs the full, tuned ruleset
+(execve logging, bigger backlog, path rules for setuid binaries) and fixes the
+HUD to bind to localhost. Safe to re-run.
 
-# Allocate memory for the Indexer
-'''
+    sudo bash scripts/setup_host_telemetry.sh
+    # add --with-sshd to also stand up an SSH server on 127.0.0.1 (target for T1110)
 
-echo "vm.max_map_count=262144" | sudo tee -a /etc/sysctl.conf
-sudo sysctl -p
-'''
+    # Verify the execve rules are loaded:
+    sudo auditctl -l | grep audit-wazuh-c
 
-# Boot the Wazuh stack (assuming wazuh-docker was transferred in your folder)
-'''
+-------------------------------------------------------------------------------
+ A3. Network sensors (Suricata + Zeek)
+-------------------------------------------------------------------------------
+    # Suricata
+    sudo add-apt-repository ppa:oisf/suricata-stable -y
+    sudo apt-get update && sudo apt-get install -y suricata
+    sudo suricata-update
+    sudo systemctl enable --now suricata
 
-cd ~/purple-team-platform/wazuh-docker/single-node
-sudo docker compose -f generate-indexer-certs.yml run --rm generator
-sudo docker compose up -d
-'''
+    # Zeek
+    sudo apt-get install -y zeek zeekctl
+    # IMPORTANT: enable JSON logs BEFORE deploying — append to Zeek's local.zeek:
+    grep -q json-logs /opt/zeek/share/zeek/site/local.zeek || \
+        echo '@load policy/tuning/json-logs.zeek' | sudo tee -a /opt/zeek/share/zeek/site/local.zeek
+    sudo zeekctl deploy
 
-Verification: Will list the active manager, indexer, and dashboard containers.
-'''
+    # Point BOTH at the right interface (edit af-packet in /etc/suricata/suricata.yaml
+    # and the interface in zeekctl node.cfg). Loopback (127.0.0.1) is NOT monitored,
+    # so network rules fire against a LAN target, not localhost.
 
-sudo docker ps
-'''
+    # Install the custom purple-team Suricata rules (validates + live-reloads):
+    sudo bash scripts/deploy_suricata_rules.sh
 
-4.Wazuh Agent & Telemetry Bridge: 
-Install the host agent to collect the auditd logs, then establish the unbuffered container bridge to your custom pipeline.
-Bash# Install the Agent
-'''
+    # Verify:
+    systemctl status suricata
+    sudo zeekctl status
 
-curl -s https://packages.wazuh.com/key/GPG-KEY-WAZUH | sudo gpg --no-default-keyring --keyring gnupg-ring:/usr/share/keyrings/wazuh.gpg --import
-sudo chmod 644 /usr/share/keyrings/wazuh.gpg
-echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" | sudo tee /etc/apt/sources.list.d/wazuh.list
-sudo apt-get update
-sudo WAZUH_MANAGER="127.0.0.1" apt-get install -y wazuh-agent
-'''
+-------------------------------------------------------------------------------
+ A4. Docker + Wazuh SIEM (single-node stack)
+-------------------------------------------------------------------------------
+    curl -fsSL https://get.docker.com -o get-docker.sh
+    sudo sh get-docker.sh
+    sudo usermod -aG docker $USER
+    # !! LOG OUT AND BACK IN (or run: su - $USER) before the next commands,
+    #    or the docker compose calls below fail with "permission denied".
 
-# Map the audit logs and restart
-'''
-sudo sed -i '/<\/ossec_config>/i \  <localfile>\n    <log_format>audit</log_format>\n    <location>/var/log/audit/audit.log</location>\n  </localfile>' /var/ossec/etc/ossec.conf
-sudo systemctl enable --now wazuh-agent
-'''
+    # Memory for the Wazuh indexer:
+    echo "vm.max_map_count=262144" | sudo tee -a /etc/sysctl.conf
+    sudo sysctl -p
 
-# Establish the live telemetry bridge
-'''
-nohup sudo docker exec -t single-node-wazuh.manager-1 tail -F /var/ossec/logs/alerts/alerts.json > ~/purple-team-platform/data/wazuh_logs/alerts.json 2>/dev/null &
-'''
+    # Boot the stack:
+    cd ~/purple-team-platform/wazuh-docker/single-node
+    docker compose -f generate-indexer-certs.yml run --rm generator
+    docker compose up -d
+    cd ~/purple-team-platform
 
-Verification: Will output raw JSON alerts.
-'''
-tail -n 5 ~/purple-team-platform/data/wazuh_logs/alerts.json 
-'''
+    # Dashboard/API logins are here (file is chmod 600, git-ignored):
+    cat wazuh-docker/single-node/WAZUH_CREDENTIALS.txt
 
-5.Python Backend Services:
-Build your virtual environment, install packages, and daemonize your defensive and offensive applications.Bashcd ~/purple-team-platform
-'''
-python3 -m venv .venv
-source .venv/bin/activate
-pip install fastapi uvicorn websockets pydantic diagrams aiofiles
-'''
+    # Verify 3 containers (manager, indexer, dashboard) are Up:
+    docker ps
 
-# Create the Defensive Service
-'''
-sudo bash -c 'cat > /etc/systemd/system/purple-defensive.service <<EOF
-[Unit]
-Description=Defensive SOC AI Pipeline
-After=network.target
-[Service]
-User=$USER
-WorkingDirectory=/home/$USER/purple-team-platform
-Environment="PATH=/home/$USER/purple-team-platform/.venv/bin"
-ExecStart=/home/$USER/purple-team-platform/.venv/bin/python server.py
-Restart=always
-[Install]
-WantedBy=multi-user.target
-EOF'
-'''
+-------------------------------------------------------------------------------
+ A4b. Wazuh agent on the host (ships auditd telemetry to the manager)
+-------------------------------------------------------------------------------
+The manager runs in Docker and can't read the host's audit log by itself; the
+host agent (shows up in Wazuh as "lab-host") is what sends it. Required.
 
-# Create the Offensive Service
-'''
-sudo bash -c 'cat > /etc/systemd/system/purple-offensive.service <<EOF
-[Unit]
-Description=REDOPS Offensive Attack Dashboard
-After=network.target
-[Service]
-User=$USER
-WorkingDirectory=/home/$USER/purple-team-platform
-Environment="PATH=/home/$USER/purple-team-platform/.venv/bin"
-ExecStart=/home/$USER/purple-team-platform/.venv/bin/python app.py
-Restart=always
-[Install]
-WantedBy=multi-user.target
-EOF'
-'''
+    curl -s https://packages.wazuh.com/key/GPG-KEY-WAZUH | sudo gpg --no-default-keyring \
+        --keyring gnupg-ring:/usr/share/keyrings/wazuh.gpg --import
+    sudo chmod 644 /usr/share/keyrings/wazuh.gpg
+    echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" \
+        | sudo tee /etc/apt/sources.list.d/wazuh.list
+    sudo apt-get update
+    sudo WAZUH_MANAGER="127.0.0.1" apt-get install -y wazuh-agent=4.7.4-1   # match the manager version
+    sudo systemctl enable --now wazuh-agent
 
-# Start both services
-'''
-sudo systemctl daemon-reload
-sudo systemctl enable --now purple-defensive.service
-sudo systemctl enable --now purple-offensive.service
-'''
+    # Tell every Linux agent to ship /var/log/audit/audit.log (central config,
+    # stored in the manager container; the agent pulls it automatically):
+    docker exec -i single-node-wazuh.manager-1 bash -c \
+        'cat > /var/ossec/etc/shared/default/agent.conf' <<'EOF'
+    <agent_config os="Linux">
+      <!-- Purple team lab: ship auditd events (command execution telemetry) to the manager -->
+      <localfile>
+        <log_format>audit</log_format>
+        <location>/var/log/audit/audit.log</location>
+      </localfile>
+    </agent_config>
+    EOF
 
-Verification: service will show the service as "active (running)".
-'''
-sudo systemctl status purple-defensive
-'''
+    # Verify the agent is connected (expect "lab-host ... Active"):
+    docker exec single-node-wazuh.manager-1 /var/ossec/bin/agent_control -l
+
+The defensive server reads Wazuh alerts straight from the manager container, so
+no manual "docker exec tail" bridge is needed. data/wazuh_logs/alerts.json is
+only for manual test injection.
+
+-------------------------------------------------------------------------------
+ A5. Python environment
+-------------------------------------------------------------------------------
+    cd ~/purple-team-platform
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -e .          # installs aiohttp, websockets, pyyaml (see pyproject.toml)
+
+-------------------------------------------------------------------------------
+ A6. Local LLM for AI triage (LM Studio)
+-------------------------------------------------------------------------------
+Install LM Studio, download a Llama 3.1 8B Instruct model, and start its local
+server on port 1234 (Developer tab -> Start Server). Default model id expected:
+    meta-llama-3.1-8b-instruct@q6_k
+Override with env vars AI_MODEL / AI_BASE_URL if you use a different one.
+Triage still runs without it — alerts just won't get an AI second opinion.
+
+-------------------------------------------------------------------------------
+ A7. Install the platform services (systemd)
+-------------------------------------------------------------------------------
+Four user services run the backends. Create them once (replace "analyst" with your
+username if different):
+
+    sudo tee /etc/systemd/system/purple-defensive.service >/dev/null <<'EOF'
+    [Unit]
+    Description=Purple Team Platform - Defensive WebSocket & Triage Server
+    After=network.target docker.service
+    [Service]
+    User=analyst
+    WorkingDirectory=/home/analyst/purple-team-platform
+    ExecStart=/home/analyst/purple-team-platform/.venv/bin/python -m defensive.server
+    Restart=always
+    [Install]
+    WantedBy=multi-user.target
+    EOF
+
+    sudo tee /etc/systemd/system/purple-offensive.service >/dev/null <<'EOF'
+    [Unit]
+    Description=Purple Team Platform - Offensive API Server
+    After=network.target
+    [Service]
+    User=analyst
+    WorkingDirectory=/home/analyst/purple-team-platform
+    ExecStart=/home/analyst/purple-team-platform/.venv/bin/python -m offensive.api
+    Restart=always
+    [Install]
+    WantedBy=multi-user.target
+    EOF
+
+    sudo tee /etc/systemd/system/purple-validation.service >/dev/null <<'EOF'
+    [Unit]
+    Description=Purple Team Platform - Validation API
+    After=network.target
+    [Service]
+    User=analyst
+    WorkingDirectory=/home/analyst/purple-team-platform
+    ExecStart=/home/analyst/purple-team-platform/.venv/bin/python -m validation.api
+    Restart=always
+    [Install]
+    WantedBy=multi-user.target
+    EOF
+
+    sudo tee /etc/systemd/system/purple-hud.service >/dev/null <<'EOF'
+    [Unit]
+    Description=Purple Team Platform - SOC HUD Web Interface
+    After=network.target
+    [Service]
+    User=analyst
+    WorkingDirectory=/home/analyst/purple-team-platform
+    ExecStart=/home/analyst/purple-team-platform/.venv/bin/python -m http.server 8080 --bind 127.0.0.1 --directory docs
+    Restart=always
+    [Install]
+    WantedBy=multi-user.target
+    EOF
+
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now purple-defensive purple-offensive purple-validation purple-hud
+
+
+===============================================================================
+ PART B — DAILY STARTUP & HEALTH CHECK
+===============================================================================
+The four purple-* services are "enabled", so they start on boot. Day to day you
+only need to make sure their dependencies (Docker/Wazuh and LM Studio) are up.
+
+-------------------------------------------------------------------------------
+ B1. Bring up dependencies
+-------------------------------------------------------------------------------
+    # Wazuh (if not already running):
+    cd ~/purple-team-platform/wazuh-docker/single-node && docker compose up -d
+    cd ~/purple-team-platform
+
+    # LM Studio: open it and Start Server (port 1234), or skip (triage runs without AI).
+
+    # If a service didn't come up, (re)start them:
+    sudo systemctl restart purple-defensive purple-offensive purple-validation purple-hud
+
+-------------------------------------------------------------------------------
+ B2. One-shot health check
+-------------------------------------------------------------------------------
+    # Services active?
+    systemctl is-active purple-defensive purple-offensive purple-validation purple-hud
+
+    # Ports listening? (expect 8080, 8081, 8082, 8765, 55000, and 1234 if LM Studio is up)
+    ss -ltn | grep -E '127.0.0.1:(8080|8081|8082|8765|55000|1234)'
+
+    # Wazuh containers Up?
+    docker ps --format '{{.Names}}  {{.Status}}' | grep wazuh
+
+    # Sensors running? (auditd rules loaded, host agent connected)
+    systemctl is-active suricata wazuh-agent ; sudo auditctl -l | grep -c audit-wazuh-c
+
+Then open http://127.0.0.1:8080/dashboard.html
+
+
+===============================================================================
+ PART C — RUN THE LOOP  (attack -> detect -> triage)
+===============================================================================
+  1. Open the Offensive HUD (offensive.html) and run a technique (e.g. T1082
+     System Information Discovery). Target = localhost for host techniques.
+  2. Watch it land on the SOC dashboard (dashboard.html) as a Wazuh detection,
+     with an AI second opinion.
+  3. Open Incidents (incidents.html): related alerts are grouped into attack
+     sessions with their ATT&CK kill chain. Triage a whole incident at once.
+  4. Check coverage on the Validation HUD (validation.html). Missed techniques
+     can be AI-drafted into rules for you to review and adopt.
+
+Useful CLIs (from the repo root, venv active):
+    python -m defensive.suppression            # what the noise-suppression list hides
+    python -m defensive.suppression --propose  # suggest new suppressions for visible noise
+    python -m defensive.correlation            # list correlated incidents in the terminal
+    python scripts/wazuh_rules.py test|deploy   # test / deploy Wazuh rules via the manager API
+
+
+===============================================================================
+ GOTCHAS  (things that have bitten this lab)
+===============================================================================
+ * Dual-boot clock skew: booting Windows first can leave the clock ~2h fast. If the
+   Wazuh manager starts in that window, every API call returns HTTP 401 "Invalid
+   token" (alerts still flow; rule tests/deploys and the HUD readiness check fail).
+   Restarting the manager does NOT fix it (it clears itself in ~2h). Fix now:
+       docker exec single-node-wazuh.manager-1 /var/ossec/bin/wazuh-control stop
+       docker exec -i single-node-wazuh.manager-1 /var/ossec/framework/python/bin/python3 -c \
+         "import sqlite3; c=sqlite3.connect('/var/ossec/api/configuration/security/rbac.db'); \
+          [c.execute('DELETE FROM '+t) for t in ('users_token_blacklist','roles_token_blacklist','runas_token_blacklist')]; c.commit()"
+       docker exec single-node-wazuh.manager-1 /var/ossec/bin/wazuh-control start
+   Permanent fix:  timedatectl set-local-rtc 1
+ * Docker group: after `usermod -aG docker`, you must re-login before docker works.
+ * Network rules only fire on monitored traffic: Suricata/Zeek watch the real NIC,
+   not loopback — run network techniques against a LAN target, not 127.0.0.1.
+ * Ubuntu 26.04 ships uutils (Rust coreutils); some tools are aliased (cp->gnucp,
+   mv->gnumv, rm->gnurm). Wazuh rules account for this; keep that in mind if adding rules.
+ * Zeek JSON logging must be enabled (@load json-logs.zeek) BEFORE `zeekctl deploy`.
+ * LM Studio must expose the OpenAI-compatible server on :1234 for AI triage.
+===============================================================================
