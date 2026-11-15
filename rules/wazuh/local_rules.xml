@@ -580,7 +580,10 @@
     <mitre><id>T1021.004</id></mitre>
   </rule>
   <rule id="100627" level="7">
-    <if_sid>80792</if_sid>
+    <!-- Also a child of the built-in 92603 ("scp ... copied to this system", T1021.004):
+         on real events (which carry a PATH record) 92603 claims every scp first, so refine
+         it here when the destination is remote (user@host:path) = lateral tool transfer. -->
+    <if_sid>80792, 92603</if_sid>
     <field name="audit.exe" type="pcre2">/(scp|rsync)$</field>
     <match type="pcre2">a\d+="[^"]*@[^"]*:[^"]*"</match>
     <description>Lateral movement: copying a file to a remote host with $(audit.exe) by uid $(audit.uid)</description>

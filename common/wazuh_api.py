@@ -205,8 +205,19 @@ def audit_execve_event(argv, exe=None, uid=1000, auid=4294967295, cwd="/home/ana
         return a.encode().hex().upper() if (" " in a or '"' in a) else f'"{a}"'
 
     args = " ".join(f"a{i}={enc(a)}" for i, a in enumerate(argv))
+    # Real execve events also carry PATH records (item 0 = the binary as invoked, item 1 =
+    # the dynamic loader) and a PROCTITLE. Keep them: built-in rules key on the fields they
+    # produce (e.g. 92603 needs audit.file.name), and without them a test can pass while the
+    # real event is claimed by a different rule. Seen with T1570/scp on 2026-11-15.
+    path0 = argv[0] if argv[0].startswith("/") else f"/usr/bin/{base}"
+    proctitle = "\0".join(argv).encode().hex().upper()
     return (f'type=SYSCALL msg=audit({ts}:{n}): arch=c000003e syscall=59 success=yes exit=0 a0=1 a1=2 a2=3 a3=0 '
             f'items=2 ppid=1000 pid=2000 auid={auid} uid={uid} gid={uid} euid={uid} suid={uid} fsuid={uid} '
             f'egid={uid} sgid={uid} fsgid={uid} tty=(none) ses=4294967295 comm="{comm}" exe="{exe}" '
             f'key="audit-wazuh-c" type=EXECVE msg=audit({ts}:{n}): argc={len(argv)} {args} '
-            f'type=CWD msg=audit({ts}:{n}): cwd="{cwd}"')
+            f'type=CWD msg=audit({ts}:{n}): cwd="{cwd}" '
+            f'type=PATH msg=audit({ts}:{n}): item=0 name="{path0}" inode=7602188 dev=103:02 mode=0100755 '
+            f'ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0 '
+            f'type=PATH msg=audit({ts}:{n}): item=1 name="/lib64/ld-linux-x86-64.so.2" inode=7603081 dev=103:02 '
+            f'mode=0100755 ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0 '
+            f'type=PROCTITLE msg=audit({ts}:{n}): proctitle={proctitle}')
