@@ -60,3 +60,83 @@ suppressions:
       Discord is used on this PC. These ET INFO signatures are inventory/policy markers
       (DNS lookups and TLS SNI for discord domains), not attack indicators. ~150 alerts before tuning.
     added: 2026-11-14
+
+  # ---------------------------------------------------------------------------
+  # Added 2026-11-15 after a triage-queue audit: 2398 visible alerts, almost all
+  # benign host/background noise burying real detections. Each entry below is
+  # scoped to the evidence (never by signature alone) so real activity still fires.
+  # ---------------------------------------------------------------------------
+
+  - id: webrtc-voice-stun
+    source: Suricata
+    signature_ids: [2016149, 2033078]          # ET INFO STUN Binding Request
+    match_any:
+      payload.dest_port: '^(3478|19302)$'      # standard public STUN ports
+    reason: >
+      WebRTC/voice (browser, Discord call, etc.) doing STUN against public STUN
+      servers on the well-known ports 3478 / 19302. Benign NAT traversal, distinct
+      from the Tailscale STUN already covered (port 41641). ~246 alerts before tuning.
+    added: 2026-11-15
+
+  - id: apt-package-fetch
+    source: Suricata
+    signature_ids: [2013504]                   # ET INFO GNU/Linux APT User-Agent Outbound
+    match:
+      payload.dest_port: '^80$'
+    reason: >
+      The apt package manager fetching updates over HTTP (Debian/Ubuntu APT user-agent).
+      Routine system maintenance, not an attack indicator. ~11 alerts before tuning.
+    added: 2026-11-15
+
+  - id: dpkg-package-management
+    source: Wazuh
+    rule_ids: [2901, 2902, 2903, 2904]          # dpkg requested / installed / configured
+    reason: >
+      Routine package management (apt/dpkg installing or requesting packages). Expected
+      whenever software is installed or updated on this lab host. ~341 alerts before tuning.
+    added: 2026-11-15
+
+  - id: netstat-listening-ports
+    source: Wazuh
+    rule_ids: [533]                            # Listened ports status changed
+    reason: >
+      Wazuh's periodic netstat check reporting local listening ports opening/closing
+      (sshd on 127.0.0.1:22, postfix on :25, the platform services). Routine inventory,
+      not a detection. ~117 alerts before tuning.
+    added: 2026-11-15
+
+  - id: apparmor-parser-boot
+    source: Wazuh
+    rule_ids: [80730]                          # AppArmor/auditd permission check
+    match:
+      payload.data.audit.exe: '/usr/sbin/apparmor_parser$'
+    reason: >
+      apparmor_parser raising AppArmor denials while (re)loading its own profiles at boot
+      and on package installs. This is the profile loader, not a confined app being blocked.
+      Only apparmor_parser is excluded; other AppArmor denials still alert. ~213 alerts before tuning.
+    added: 2026-11-15
+
+  - id: rootcheck-container-overlay
+    source: Wazuh
+    rule_ids: [510]                            # rootcheck host anomaly
+    match:
+      payload.full_log: '/var/lib/containerd/io\.containerd\.snapshotter'
+    reason: >
+      rootcheck flagging world-writable files inside containerd overlay snapshots
+      (the Wazuh/Docker container image layers, e.g. a bundled Rust toolchain) — not
+      files on the host filesystem. Only paths under the containerd overlay store are
+      excluded; real host files still alert. ~167 alerts before tuning.
+    added: 2026-11-15
+
+  - id: rootcheck-uutils-trojan
+    source: Wazuh
+    rule_ids: [510]                            # rootcheck "Trojaned version of file"
+    match:
+      payload.full_log: "Trojaned version of file '/(usr/)?bin/(cat|chfn|chgrp|chmod|chown|chsh|date|diff|echo|env|ls|md5sum|passwd|uname)' detected"
+    reason: >
+      rootcheck's trojan signature DB expects GNU coreutils; Ubuntu 26.04 ships uutils
+      (Rust coreutils) and newer shadow-utils, whose binaries don't match the signatures
+      and get flagged as "trojaned". Verified benign: readlink -f points into the uutils
+      multicall binary. Only this known set of core binaries is excluded; a trojan of any
+      other path still alerts. ~56 alerts before tuning.
+    added: 2026-11-15

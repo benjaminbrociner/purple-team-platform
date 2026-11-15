@@ -108,5 +108,86 @@ def impact_report(db_path: str = "data/defensive/platform.db"):
         print(f"  {n:6}  {src:16} {name}")
 
 
+# Fields worth scoping a suppression on, per source, in priority order.
+_SCOPE_FIELDS = {
+    "Suricata": ["payload.dest_port", "payload.dest_ip", "payload.http.hostname", "payload.dns.rrname"],
+    "Wazuh": ["payload.data.audit.exe", "payload.data.audit.key", "payload.full_log"],
+}
+
+
+def _ident(alert):
+    """(source, id, name) that groups like-for-like alerts."""
+    src = alert.get("source")
+    p = alert.get("payload", {})
+    if src == "Suricata":
+        return src, _get(p, "alert.signature_id"), (_get(p, "alert.signature") or "")[:60]
+    return src, _get(p, "rule.id"), (_get(p, "rule.description") or alert.get("rule_name") or "")[:60]
+
+
+def propose(db_path: str = "data/defensive/platform.db", min_count: int = 20):
+    """Suggest suppression candidates from what's STILL VISIBLE, with a ready YAML stub.
+
+    The key judgement a SOC analyst makes: a cluster carrying a MITRE technique tag is
+    almost always a *real detection* (leave it — or correlate it), while a high-volume
+    cluster with no technique tag is usually benign background worth suppressing. This
+    flags both and pre-scopes a stub to the most common field value, so you only have to
+    confirm the cause and narrow it further. It never writes anything.
+    """
+    try:
+        from offensive.command_generator import CATALOG
+    except Exception:
+        CATALOG = {}
+    s = Suppressor()
+    clusters, fields, mitre = Counter(), {}, {}
+    with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+        for (raw,) in conn.execute("SELECT raw_payload FROM alerts "
+                                   "WHERE suppressed_by IS NULL AND source != 'offensive-engine'"):
+            try:
+                alert = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if s.match(alert):            # already covered by an existing entry
+                continue
+            key = _ident(alert)
+            clusters[key] += 1
+            mt = alert.get("mitre_techniques") or []
+            if any(m in CATALOG or m.split(".")[0] in CATALOG for m in mt):
+                mitre[key] = mt[0] if mt else "?"
+            fb = fields.setdefault(key, {f: Counter() for f in _SCOPE_FIELDS.get(alert.get("source"), [])})
+            for f in fb:
+                v = _get(alert, f)
+                if v not in (None, ""):
+                    fb[f][str(v)[:80]] += 1
+
+    print(f"Suppression candidates (visible clusters >= {min_count}, not already covered):\n")
+    for (src, ident, name), n in clusters.most_common():
+        if n < min_count:
+            break
+        tag = mitre.get((src, ident, name))
+        flag = f"REAL DETECTION ({tag}) — keep/correlate, do NOT suppress" if tag else "no MITRE tag — likely benign noise"
+        print(f"  x{n:<5} [{src} {ident}] {name}\n           {flag}")
+        if tag:
+            print()
+            continue
+        # Build a scoped stub from the most common value of the best-populated field.
+        id_key, id_list = ("signature_ids", "rule_ids") if src == "Suricata" else ("rule_ids", "signature_ids")
+        best = [(f, c.most_common(1)[0]) for f, c in fields[(src, ident, name)].items() if c]
+        best.sort(key=lambda x: -x[1][1])
+        print(f"           stub:")
+        print(f"             - id: CHANGE-ME-describe-the-cause")
+        print(f"               source: {src}")
+        print(f"               {id_key}: [{ident}]")
+        if best:
+            f, (val, fn) = best[0]
+            print(f"               match:")
+            print(f"                 {f}: '{re.escape(val)}'   # seen on {fn}/{n}")
+        print(f"               reason: >")
+        print(f"                 WHY this is benign (process/host/user) + evidence + count. Added <date>.\n")
+
+
 if __name__ == "__main__":
-    impact_report()
+    import sys
+    if "--propose" in sys.argv:
+        propose()
+    else:
+        impact_report()
