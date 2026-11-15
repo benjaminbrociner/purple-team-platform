@@ -335,6 +335,18 @@ async def incident_detail(request):
         return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
 
 
+async def navigator_layer(request):
+    """Coverage as an ATT&CK Navigator layer (download)."""
+    from validation.navigator import build_layer, load_report
+    try:
+        layer = build_layer(load_report())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return web.json_response({"error": "No validation report yet. Run the gap analysis first."}, status=404)
+    filename = f"purple-team-coverage-{layer['name'][-10:]}.json"
+    return web.Response(text=json.dumps(layer, indent=2), content_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 async def preflight(request):
     return web.Response()  # headers added by cors_and_json_guard
 
@@ -351,6 +363,7 @@ app.router.add_post('/api/redraft', redraft)
 app.router.add_get('/api/report', incident_report)
 app.router.add_get('/api/incidents', incidents)
 app.router.add_get('/api/incident', incident_detail)
+app.router.add_get('/api/navigator-layer', navigator_layer)
 
 if __name__ == '__main__':
     web.run_app(app, host=BIND_HOST, port=8082)
