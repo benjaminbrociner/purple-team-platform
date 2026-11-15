@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SOC Incidents</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .arrow::after { content: "→"; margin: 0 .3rem; color: #94a3b8; }
+        .arrow:last-child::after { content: ""; }
+        details > summary { list-style: none; cursor: pointer; }
+        details > summary::-webkit-details-marker { display: none; }
+        .spin { animation: s 1s linear infinite; } @keyframes s { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans p-5 min-h-screen">
+
+    <header class="flex flex-wrap gap-3 justify-between items-center mb-4 border-b border-slate-200 bg-white p-4 rounded-xl shadow-sm">
+        <div>
+            <h1 class="text-2xl font-black tracking-tight text-blue-600">SOC Incidents</h1>
+            <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Correlated attack sessions · triage the incident, not each alert</p>
+        </div>
+        <div class="flex items-center gap-4 text-sm">
+            <label class="flex items-center gap-1.5 text-slate-600">Window
+                <select id="hours" class="bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 font-semibold">
+                    <option value="24">24h</option><option value="72">3d</option>
+                    <option value="168" selected>7d</option><option value="720">30d</option>
+                </select>
+            </label>
+            <label class="flex items-center gap-1.5 text-slate-600" title="A new incident starts after this much quiet between alerts by the same actor">Session gap
+                <select id="gap" class="bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 font-semibold">
+                    <option value="5">5m</option><option value="10" selected>10m</option>
+                    <option value="30">30m</option><option value="60">60m</option>
+                </select>
+            </label>
+            <a href="dashboard.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">Alert queue</a>
+            <a href="attack-map.html" class="text-xs font-semibold text-slate-600 hover:text-blue-600 hover:underline">ATT&CK Map</a>
+        </div>
+    </header>
+
+    <section class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Incidents</div><div id="s-total" class="text-2xl font-black text-slate-800">–</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Open</div><div id="s-open" class="text-2xl font-black text-blue-600">–</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Critical</div><div id="s-crit" class="text-2xl font-black text-red-700">–</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">High</div><div id="s-high" class="text-2xl font-black text-rose-600">–</div></div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Resolved</div><div id="s-res" class="text-2xl font-black text-emerald-600">–</div></div>
+    </section>
+
+    <div id="list" class="space-y-3"></div>
+    <div id="empty" class="hidden text-center text-slate-400 py-20 text-sm">No incidents in this window. Run an attack from the offensive HUD, then come back.</div>
+
+<script>
+const API = 'http://127.0.0.1:8082';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// Tactic → color, grouped by kill-chain phase so the chain reads as a gradient of intent.
+const TACTIC_STYLE = {
+  'Reconnaissance':'bg-sky-100 text-sky-800 border-sky-200','Resource Development':'bg-sky-100 text-sky-800 border-sky-200',
+  'Initial Access':'bg-blue-100 text-blue-800 border-blue-200','Execution':'bg-indigo-100 text-indigo-800 border-indigo-200',
+  'Persistence':'bg-amber-100 text-amber-800 border-amber-200','Privilege Escalation':'bg-amber-100 text-amber-800 border-amber-200',
+  'Stealth':'bg-violet-100 text-violet-800 border-violet-200','Defense Impairment':'bg-violet-100 text-violet-800 border-violet-200',
+  'Credential Access':'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200','Discovery':'bg-purple-100 text-purple-800 border-purple-200',
+  'Lateral Movement':'bg-orange-100 text-orange-800 border-orange-200','Collection':'bg-orange-100 text-orange-800 border-orange-200',
+  'Command and Control':'bg-rose-100 text-rose-800 border-rose-200','Exfiltration':'bg-red-100 text-red-800 border-red-200',
+  'Impact':'bg-red-200 text-red-900 border-red-300',
+};
+const SEV = {
+  critical:'bg-red-700 text-white', high:'bg-rose-600 text-white', medium:'bg-amber-500 text-white',
+  low:'bg-sky-500 text-white', info:'bg-slate-400 text-white',
+};
+const TRIAGE = {
+  new:['New','bg-slate-200 text-slate-700'], investigating:['Investigating','bg-amber-100 text-amber-800'],
+  true_positive:['True positive','bg-red-100 text-red-800'], false_positive:['False positive','bg-emerald-100 text-emerald-800'],
+  closed:['Closed','bg-slate-100 text-slate-500'],
+};
+
+function fmtDur(s){ if(s<60) return s+'s'; if(s<3600) return Math.round(s/60)+'m'; return (s/3600).toFixed(1)+'h'; }
+function fmtTime(iso){ try { return new Date(iso).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } catch { return iso; } }
+
+function killChain(tactics){
+  if(!tactics.length) return '<span class="text-xs text-slate-400 italic">no ATT&CK tactic on these alerts</span>';
+  return tactics.map(t => `<span class="arrow inline-flex"><span class="text-[11px] font-bold px-2 py-0.5 rounded-md border ${TACTIC_STYLE[t]||'bg-slate-100 text-slate-700 border-slate-200'}">${esc(t)}</span></span>`).join('');
+}
+function triageBar(triage, total){
+  const order=['new','investigating','true_positive','false_positive','closed'];
+  const seg = order.filter(k=>triage[k]).map(k=>{
+    const col={new:'bg-slate-300',investigating:'bg-amber-400',true_positive:'bg-red-500',false_positive:'bg-emerald-500',closed:'bg-slate-400'}[k];
+    return `<div class="${col}" style="width:${100*triage[k]/total}%" title="${TRIAGE[k][0]}: ${triage[k]}"></div>`;
+  }).join('');
+  return `<div class="flex h-1.5 w-28 rounded-full overflow-hidden bg-slate-100">${seg}</div>`;
+}
+
+function card(i){
+  const srcs = Object.entries(i.sources).map(([s,n])=>`${esc(s)} ${n}`).join(' · ');
+  const techChips = i.techniques.slice(0,10).map(t =>
+    `<a href="https://attack.mitre.org/techniques/${esc((t.id||'').replace('.','/'))}/" target="_blank" rel="noopener" title="${esc(t.name)} · ${esc(t.tactic||'')}"
+        class="bg-slate-50 text-slate-600 text-[11px] font-semibold px-1.5 py-0.5 rounded border border-slate-200 hover:bg-blue-50 hover:text-blue-700">${esc(t.id)}${t.count>1?` ×${t.count}`:''}</a>`).join('');
+  const more = i.techniques.length>10 ? `<span class="text-[11px] text-slate-400 self-center">+${i.techniques.length-10} more</span>` : '';
+  const kind = i.actor_kind==='network'
+    ? '<span title="network actor">🌐</span>' : '<span title="host actor">🖥️</span>';
+  return `
+  <details class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden" data-id="${esc(i.id)}">
+    <summary class="p-4 hover:bg-slate-50">
+      <div class="flex items-start gap-3 flex-wrap">
+        <span class="px-2 py-0.5 rounded-md text-xs font-black uppercase ${SEV[i.severity]||SEV.info}">${esc(i.severity)}</span>
+        <span class="px-2 py-0.5 rounded-md text-[11px] font-bold ${i.resolved?'bg-emerald-100 text-emerald-700':'bg-blue-100 text-blue-700'}">${i.resolved?'Resolved':'Open · '+i.open_count}</span>
+        <div class="flex-1 min-w-[12rem]">
+          <div class="font-bold text-slate-800 text-sm">${kind} ${esc(i.actor)} <span class="text-slate-400 font-mono text-xs font-normal">${esc(i.id)}</span></div>
+          <div class="text-[11px] text-slate-500 mt-0.5">${esc(i.alert_count)} alerts · ${fmtDur(i.duration_s)} · ${fmtTime(i.start)} → ${fmtTime(i.end)} · ${esc(srcs)}</div>
+        </div>
+        ${triageBar(i.triage, i.alert_count)}
+        <button data-report="${esc(i.id)}" class="px-2.5 py-1 text-xs font-bold bg-slate-700 hover:bg-slate-800 text-white rounded-md">Report</button>
+      </div>
+      <div class="flex flex-wrap items-center gap-y-1 mt-3">${killChain(i.tactics)}</div>
+      <div class="flex flex-wrap gap-1 mt-2">${techChips}${more}</div>
+    </summary>
+    <div class="members border-t border-slate-100 px-4 py-2 text-sm text-slate-500">Loading alerts…</div>
+  </details>`;
+}
+
+async function loadMembers(det){
+  const box = det.querySelector('.members');
+  if(box.dataset.loaded) return;
+  const id = det.dataset.id;
+  try {
+    const q = new URLSearchParams({id, hours:$('#hours').value, gap:$('#gap').value});
+    const d = await (await fetch(`${API}/api/incident?${q}`)).json();
+    const rows = (d.members||[]).map(m => `
+      <tr class="border-t border-slate-50 hover:bg-slate-50">
+        <td class="py-1 pr-3 text-slate-400 whitespace-nowrap">${esc(fmtTime(m.at))}</td>
+        <td class="py-1 pr-3"><span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${m.source==='Suricata'?'bg-cyan-100 text-cyan-700':'bg-indigo-100 text-indigo-700'}">${esc(m.source)}</span></td>
+        <td class="py-1 pr-3 text-slate-700">${esc(m.rule_name)}</td>
+        <td class="py-1 pr-3 font-mono text-[11px] text-slate-500">${esc((m.techniques||[]).join(', '))}</td>
+        <td class="py-1 text-right"><span class="text-[10px] font-semibold px-1.5 py-0.5 rounded ${TRIAGE[m.triage_status]?.[1]||'bg-slate-100 text-slate-500'}">${esc(TRIAGE[m.triage_status]?.[0]||m.triage_status)}</span></td>
+      </tr>`).join('');
+    box.innerHTML = `<table class="w-full text-xs"><thead><tr class="text-[10px] uppercase text-slate-400 text-left"><th class="font-semibold pb-1">Time</th><th class="font-semibold pb-1">Source</th><th class="font-semibold pb-1">Detection</th><th class="font-semibold pb-1">ATT&CK</th><th class="font-semibold pb-1 text-right">Triage</th></tr></thead><tbody>${rows}</tbody></table>`;
+    box.dataset.loaded = '1';
+  } catch { box.textContent = 'Could not load member alerts (is the validation API on :8082 up?).'; }
+}
+
+async function openReport(id){
+  const w = window.open('', '_blank');
+  if(w) w.document.write('<title>Incident report</title><pre style="font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;padding:24px;max-width:860px;margin:auto">Generating…</pre>');
+  try {
+    // Report the representative (worst) member alert of the incident.
+    const q = new URLSearchParams({id, hours:$('#hours').value, gap:$('#gap').value});
+    const inc = await (await fetch(`${API}/api/incident?${q}`)).json();
+    const worst = (inc.members||[]).find(m=>m.techniques?.length) || inc.members?.[0];
+    const key = worst?.alert_id;
+    const d = await (await fetch(`${API}/api/report?key=${encodeURIComponent(key)}`)).json();
+    const md = d.markdown || d.error || 'No report.';
+    if(w) w.document.body.firstChild.textContent = md;
+    else { await navigator.clipboard.writeText(md); alert('Report copied (popup blocked).'); }
+  } catch { if(w) w.document.body.firstChild.textContent = 'Could not reach the validation API (:8082).'; }
+}
+
+async function load(){
+  $('#list').innerHTML = '<div class="text-center text-slate-400 py-10 text-sm">◌ Correlating…</div>';
+  try {
+    const q = new URLSearchParams({hours:$('#hours').value, gap:$('#gap').value});
+    const d = await (await fetch(`${API}/api/incidents?${q}`)).json();
+    const incs = d.incidents || [];
+    $('#s-total').textContent = incs.length;
+    $('#s-open').textContent = incs.filter(i=>!i.resolved).length;
+    $('#s-crit').textContent = incs.filter(i=>i.severity==='critical').length;
+    $('#s-high').textContent = incs.filter(i=>i.severity==='high').length;
+    $('#s-res').textContent = incs.filter(i=>i.resolved).length;
+    $('#empty').classList.toggle('hidden', incs.length>0);
+    $('#list').innerHTML = incs.map(card).join('');
+    document.querySelectorAll('details').forEach(det=>{
+      det.addEventListener('toggle', ()=>{ if(det.open) loadMembers(det); });
+    });
+    document.querySelectorAll('[data-report]').forEach(b=>{
+      b.addEventListener('click', e=>{ e.preventDefault(); e.stopPropagation(); openReport(b.dataset.report); });
+    });
+  } catch {
+    $('#list').innerHTML = '<div class="text-center text-red-500 py-10 text-sm">Could not reach the validation API on :8082. Is purple-validation running?</div>';
+  }
+}
+
+$('#hours').addEventListener('change', load);
+$('#gap').addEventListener('change', load);
+load();
+</script>
+</body>
+</html>

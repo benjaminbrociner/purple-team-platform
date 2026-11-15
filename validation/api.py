@@ -300,6 +300,41 @@ async def incident_report(request):
         return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
 
 
+def _clamp(request, name, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(request.query.get(name, default))))
+    except (TypeError, ValueError):
+        return default
+
+
+async def incidents(request):
+    """Correlated incidents (attack sessions). Lightweight list, members stripped."""
+    try:
+        from defensive.correlation import build_incidents
+        hours = _clamp(request, "hours", 168, 1, 24 * 30)
+        gap = _clamp(request, "gap", 10, 1, 240)
+        incs = build_incidents(hours=hours, gap_minutes=gap)
+        summary = [{k: v for k, v in i.items() if k != "members"} for i in incs]
+        return web.json_response({"incidents": summary, "hours": hours, "gap": gap})
+    except Exception as e:
+        return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
+
+
+async def incident_detail(request):
+    """One incident with its member alerts (for drill-down)."""
+    iid = request.query.get("id", "")
+    try:
+        from defensive.correlation import build_incidents
+        hours = _clamp(request, "hours", 168, 1, 24 * 30)
+        gap = _clamp(request, "gap", 10, 1, 240)
+        for i in build_incidents(hours=hours, gap_minutes=gap):
+            if i["id"] == iid:
+                return web.json_response(i)
+        return web.json_response({"error": f"incident {iid} not found"}, status=404)
+    except Exception as e:
+        return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
+
+
 async def preflight(request):
     return web.Response()  # headers added by cors_and_json_guard
 
@@ -314,6 +349,8 @@ app.router.add_post('/api/unadopt', remove_rule)
 app.router.add_post('/api/decision', set_decision)
 app.router.add_post('/api/redraft', redraft)
 app.router.add_get('/api/report', incident_report)
+app.router.add_get('/api/incidents', incidents)
+app.router.add_get('/api/incident', incident_detail)
 
 if __name__ == '__main__':
     web.run_app(app, host=BIND_HOST, port=8082)
