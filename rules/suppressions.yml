@@ -140,3 +140,123 @@ suppressions:
       multicall binary. Only this known set of core binaries is excluded; a trojan of any
       other path still alerts. ~56 alerts before tuning.
     added: 2026-11-15
+
+  # ---------------------------------------------------------------------------
+  # Added 2026-11-15: desktop/editor tooling that runs as uid 1000 and trips the
+  # Discovery rules. Each source was traced to its parent program in the audit log
+  # (ppid chain), and each entry matches the FULL exact command line — `aN: '^$'`
+  # pins "no further arguments" — so the broader commands an attacker (and the
+  # offensive catalog) uses still alert: uname -a/-r, id, id -un, ps aux/-ef,
+  # getent passwd (all accounts), find /etc -name *.conf.
+  # ---------------------------------------------------------------------------
+
+  - id: claude-desktop-process-monitor
+    source: Wazuh
+    rule_ids: [92604]                          # processes queried with ps
+    match:
+      payload.data.audit.execve.a0: '^/bin/ps$'
+      payload.data.audit.execve.a1: '^-axwwo$'
+      payload.data.audit.execve.a2: '^pid=$'
+      payload.data.audit.execve.a4: '^ppid=$'
+      payload.data.audit.execve.a6: '^rss=$'
+    reason: >
+      Claude Desktop polling its own process tree for memory use:
+      `/bin/ps -axwwo pid= -o ppid= -o rss= -o comm=`. Evidence: audit ppid is
+      /usr/lib/claude-desktop/claude-desktop (live, pid 19806). ~107 alerts.
+    added: 2026-11-15
+
+  - id: vscode-process-explorer
+    source: Wazuh
+    rule_ids: [92604]
+    match:
+      payload.data.audit.execve.a0: '^/usr/bin/ps$'
+      payload.data.audit.execve.a1: '^-ax$'
+      payload.data.audit.execve.a3: '^pid=,ppid=,pcpu=,pmem=,command=$'
+      payload.data.audit.execve.a4: '^$'
+    reason: >
+      VS Code's process explorer / process-tree lookup, which runs exactly
+      `/usr/bin/ps -ax -o pid=,ppid=,pcpu=,pmem=,command=` via sh -c. ~32 alerts.
+    added: 2026-11-15
+
+  - id: own-account-lookup
+    source: Wazuh
+    rule_ids: [100284]                         # local account enumeration with getent
+    match:
+      payload.data.audit.execve.a0: '(^|/)getent$'
+      payload.data.audit.execve.a1: '^passwd$'
+      payload.data.audit.execve.a2: '^1000$'
+      payload.data.audit.execve.a3: '^$'
+    reason: >
+      Looking up your OWN account (uid 1000) — desktop and snap app launchers resolving
+      the user's home/shell. Evidence: no tty, bursts at each session start, cwd
+      /home/analyst or /var/snap/firmware-updater. Enumeration (`getent passwd` with no
+      key, other uids, `getent group`) still alerts. ~78 alerts.
+    added: 2026-11-15
+
+  - id: editor-platform-probe
+    source: Wazuh
+    rule_ids: [100200]                         # system information command (uname)
+    match:
+      payload.data.audit.execve.a0: '(^|/)uname$'
+      payload.data.audit.execve.a1: '^-(s|m|rs)$'
+      payload.data.audit.execve.a2: '^$'
+    reason: >
+      Claude Code's VS Code extension (`sh -c "uname -s; uname -r; uname -m; ..."`) and
+      VS Code terminal shell integration (bash --init-file /usr/share/code/...) detecting
+      OS/arch. Evidence: audit parent chain. Deliberately NOT covered: `uname -r` and
+      `uname -a`, which are offensive-catalog commands (T1082). ~93 alerts.
+    added: 2026-11-15
+
+  - id: login-shell-uid-check
+    source: Wazuh
+    rule_ids: [100202]                         # user/owner discovery
+    match:
+      payload.data.audit.execve.a0: '(^|/)id$'
+      payload.data.audit.execve.a1: '^-u$'
+      payload.data.audit.execve.a2: '^$'
+    reason: >
+      `id -u` from /etc/profile line 12 (`if [ "$(id -u)" -eq 0 ]`), which every login
+      shell runs — VS Code's environment resolver (bash -lic) and Claude Code shells.
+      `id`, `id -un`, `whoami` (catalog T1033) still alert. ~30 alerts.
+    added: 2026-11-15
+
+  - id: debuginfod-profile-script
+    source: Wazuh
+    rule_ids: [100282]                         # filesystem search with find
+    match:
+      payload.data.audit.execve.a0: '(^|/)find$'
+      payload.data.audit.execve.a1: '^/etc/debuginfod$'
+      payload.data.audit.execve.a3: '^\*\.(urls|certpath)$'
+      payload.data.audit.execve.a4: '^-print0$'
+      payload.data.audit.execve.a5: '^$'
+    reason: >
+      /etc/profile.d/debuginfod.sh (lines 9 and 14) runs
+      `find /etc/debuginfod -name *.urls|*.certpath -print0` in every login shell. ~17 alerts.
+    added: 2026-11-15
+
+  - id: dracut-initramfs-gpg-lookup
+    source: Wazuh
+    rule_ids: [100282]
+    match:
+      payload.data.audit.execve.a0: '(^|/)find$'
+      payload.data.audit.execve.a1: '^/etc/dracut\.conf\.d$'
+      payload.data.audit.execve.a7: '^crypt-public-key\*\.gpg$'
+    reason: >
+      dracut's 73crypt-gpg module (/usr/lib/dracut/modules.d/73crypt-gpg) looking for
+      crypt-public-key*.gpg while rebuilding the initramfs on kernel/package updates (uid 0
+      under sudo apt). ~6 alerts.
+    added: 2026-11-15
+
+  - id: claude-code-scratchpad
+    source: Wazuh
+    rule_ids: [92601, 100600]                  # python / shell script run from /tmp
+    match_any:
+      payload.data.audit.execve.a0: '^/tmp/claude-1000/'
+      payload.data.audit.execve.a1: '^/tmp/claude-1000/'
+      payload.data.audit.execve.a2: '^/tmp/claude-1000/'
+    reason: >
+      Claude Code sessions running scripts/venvs and ldd inside their own scratchpad under
+      /tmp/claude-1000. That directory is mode 700 owned by analyst, so only analyst or root can
+      place files there — this can't be used to hide another user's payload. Scripts
+      anywhere else in /tmp, /var/tmp or /dev/shm still alert (catalog T1059.006). ~47 alerts.
+    added: 2026-11-15

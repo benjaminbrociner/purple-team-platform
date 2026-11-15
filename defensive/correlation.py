@@ -17,6 +17,7 @@ CLI:  .venv/bin/python -m defensive.correlation [hours] [gap_minutes]
 
 import hashlib
 import json
+import socket
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -45,6 +46,7 @@ _PRIVATE_PREFIXES = ("127.", "10.", "192.168.", "169.254.", "::1")
 # median 1.6s, ~70% within 30s, then a flat tail of coincidences, so 60s keeps causation
 # and drops coincidence.
 ATTR_WINDOW_S = 60
+LOCAL_AGENT = socket.gethostname()   # the Wazuh agent name of this host (e.g. "lab-host")
 
 
 def _catalog():
@@ -128,6 +130,13 @@ def _is_simulated(member, exec_index, window_s=ATTR_WINDOW_S):
     """True if the offensive engine ran this detection's technique 0..window_s before it."""
     if not member.get("techniques") or not member.get("dt"):
         return False
+    # The local offensive engine runs as a systemd service, so its commands have no login
+    # session (auid unset). A local command WITH one came from you, your editor or a shell
+    # start-up script, even if it's the same technique a second later (measured: this
+    # removes exactly the coincidental `id -u` / `uname` matches). Remote targets are
+    # reached over SSH, which does set a login session there, so only apply this locally.
+    if member.get("agent") == LOCAL_AGENT and member.get("auid") not in ("", "None", "4294967295", "unset"):
+        return False
     for t in member["techniques"]:
         for key in {t, t.split(".")[0]}:
             for te in exec_index.get(key, ()):
@@ -169,6 +178,8 @@ def _enrich(row, catalog):
         "source": row["source"], "rule_name": row["rule_name"], "severity": (row["severity"] or "info"),
         "triage_status": row["triage_status"], "techniques": techs, "primary_tactic": tactic,
         "actor_kind": kind, "actor_key": key, "actor_label": label,
+        "agent": (payload.get("agent") or {}).get("name"),
+        "auid": str(((payload.get("data") or {}).get("audit") or {}).get("auid") or ""),
     }
 
 
