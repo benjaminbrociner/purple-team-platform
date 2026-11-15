@@ -215,6 +215,9 @@ def _incident(actor_label, actor_kind, members, catalog, exec_index):
         "sources": sources, "triage": triage,
         "attribution": _attribution(members),
         "alert_ids": [m["alert_id"] for m in members],
+        # Untriaged alerts: what a bulk action touches by default, so it never
+        # overwrites a decision an analyst already made.
+        "new_alert_ids": [m["alert_id"] for m in members if m["triage_status"] == "new"],
         # What auto-triage may close: detections PROVEN to be our own simulation that
         # nobody has triaged yet. Analyst decisions (investigating/TP/FP) are never touched.
         "sim_new_alert_ids": [m["alert_id"] for m in members

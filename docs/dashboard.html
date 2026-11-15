@@ -65,6 +65,8 @@
             <option value="time">Newest first</option><option value="severity">Highest severity first</option><option value="count">Most repeated first</option>
         </select>
         <span class="mx-2 h-5 w-px bg-slate-200"></span>
+        <label class="flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer select-none" title="Select every alert group currently shown"><input type="checkbox" id="sel-all" class="accent-blue-600"> Select all shown</label>
+        <span class="mx-1 h-5 w-px bg-slate-200"></span>
         <label class="flex items-center gap-1.5"><input type="checkbox" id="f-group" checked> Group repeats</label>
         <label class="flex items-center gap-1.5"><input type="checkbox" id="f-sim" checked> Show simulations</label>
         <label class="flex items-center gap-1.5"><input type="checkbox" id="f-suppressed"> Show suppressed</label>
@@ -76,6 +78,21 @@
         <div class="flex-1 overflow-y-auto space-y-2.5 pr-1" id="alerts">
             <div id="loading" class="text-sm text-slate-400 p-4">Loading alert history...</div>
         </div>
+        <!-- Appears when one or more alert groups are selected -->
+        <div id="bulkbar" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(96vw,1100px)] bg-slate-900 text-white rounded-xl shadow-2xl px-4 py-3 flex-wrap items-center gap-2">
+            <span id="bulk-count" class="text-sm font-bold mr-1"></span>
+            <input id="bulk-note" placeholder="optional note (applies to all)…" maxlength="5000"
+                   class="flex-1 min-w-[10rem] text-xs text-slate-900 rounded px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-400">
+            <label class="text-xs flex items-center gap-1 text-slate-300 cursor-pointer select-none" title="Leave alerts you already triaged as they are">
+                <input type="checkbox" id="bulk-only-new" checked class="accent-blue-400"> only untriaged alerts
+            </label>
+            <button data-bulksel="investigating" class="text-xs font-bold px-2.5 py-1 rounded bg-amber-400 text-amber-950 hover:bg-amber-300">Investigating</button>
+            <button data-bulksel="true_positive" class="text-xs font-bold px-2.5 py-1 rounded bg-red-500 hover:bg-red-400">True positive</button>
+            <button data-bulksel="false_positive" class="text-xs font-bold px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400">False positive</button>
+            <button data-bulksel="closed" class="text-xs font-bold px-2.5 py-1 rounded bg-slate-600 hover:bg-slate-500">Close</button>
+            <button id="bulk-clear" class="text-xs text-slate-300 hover:text-white underline ml-1" title="Esc">Clear</button>
+        </div>
+        <div id="toast" class="hidden fixed top-4 right-4 z-50 bg-emerald-600 text-white text-sm font-semibold px-4 py-2 rounded-lg shadow-lg"></div>
 
         <!-- Network sidebar -->
         <div class="w-72 shrink-0 flex flex-col gap-3">
@@ -331,6 +348,10 @@
             (groups.length > MAX_RENDER ? `<div class="text-xs text-slate-400 p-2">Showing the first ${MAX_RENDER}. Narrow the filters to see more.</div>` : '') +
             (!groups.length && !loading ? `<div class="text-sm text-slate-400 p-6 text-center">No alerts match the current filters.</div>` : '');
         container.innerHTML = (loading ? loading.outerHTML : '') + html;
+        renderedKeys = groups.slice(0, MAX_RENDER).map(g => g.key);
+        const present = new Set(renderedKeys);
+        for (const k of [...selKeys]) if (!present.has(k)) selKeys.delete(k);   // never act on hidden groups
+        updateSelUI();
         if (drawerId) renderDrawer(false);
     }
 
@@ -342,11 +363,13 @@
         const triageSummary = Object.entries(counts).map(([s, c]) => `${triageBadge(s)}${n > 1 ? `<span class="text-[11px] text-slate-400 -ml-0.5">×${c}</span>` : ''}`).join(' ');
         const first = g.items[n - 1];
         return `
-        <div class="bg-white rounded-xl border ${a.suppressed_by ? 'border-dashed border-slate-300 opacity-70' : 'border-slate-200'} shadow-sm hover:shadow transition">
+        <div class="bg-white rounded-xl border ${a.suppressed_by ? 'border-dashed border-slate-300 opacity-70' : 'border-slate-200'} shadow-sm hover:shadow transition ${selKeys.has(g.key) ? 'ring-2 ring-blue-400' : ''}">
             <div class="p-3.5 cursor-pointer" data-action="${n > 1 ? 'toggle' : 'open'}" data-gi="${gi}" data-id="${esc(a.alert_id)}">
                 <div class="flex justify-between items-start gap-3">
                     <div class="min-w-0">
                         <div class="flex items-center gap-2 mb-1 flex-wrap">
+                            <input type="checkbox" data-action="select" data-key="${esc(g.key)}" data-gi="${gi}" ${selKeys.has(g.key) ? 'checked' : ''}
+                                   class="w-4 h-4 accent-blue-600 cursor-pointer" title="Select (shift-click to select a range)" aria-label="Select this alert group">
                             <span class="${SEV_BG[sev]} text-white text-[11px] px-2 py-0.5 rounded font-bold uppercase">${esc(sev)}</span>
                             <span class="font-mono text-slate-500 text-xs font-semibold">${esc(a.source)}</span>
                             ${n > 1 ? `<span class="bg-slate-800 text-white text-[11px] px-2 py-0.5 rounded-full font-bold">×${n}</span>` : ''}
@@ -399,6 +422,53 @@
         const notes = prompt(`Set ${ids.length} alert(s) to "${TRIAGE_LABEL[status]}". Notes (why?):`, '');
         if (notes === null) return;
         for (let i = 0; i < ids.length; i += 1000) sendTriage(ids.slice(i, i + 1000), status, notes);  // server cap: 1000 per update
+    }
+
+    // ------------------------------------------------------------------ multi-select
+    // Selection is kept by group key, so live re-renders (new alerts arriving) keep it.
+    const selKeys = new Set();
+    let renderedKeys = [], selAnchor = null;
+    function groupByKey(k) { return lastGroups.find(g => g.key === k); }
+    function selectedGroups() { return [...selKeys].map(groupByKey).filter(Boolean); }
+    function updateSelUI() {
+        const nShownSel = renderedKeys.filter(k => selKeys.has(k)).length;
+        $('sel-all').checked = renderedKeys.length > 0 && nShownSel === renderedKeys.length;
+        $('sel-all').indeterminate = nShownSel > 0 && nShownSel < renderedKeys.length;
+        const gs = selectedGroups();
+        const total = gs.reduce((s, g) => s + g.items.length, 0);
+        const untriaged = gs.reduce((s, g) => s + g.items.filter(x => (x.triage_status || 'new') === 'new').length, 0);
+        $('bulkbar').classList.toggle('hidden', !gs.length);
+        $('bulkbar').classList.toggle('flex', !!gs.length);
+        $('alerts').classList.toggle('pb-24', !!gs.length);       // keep the last card above the bar
+        $('bulk-count').textContent = `${gs.length} group${gs.length === 1 ? '' : 's'} selected · ${total} alerts (${untriaged} untriaged)`;
+    }
+    function onSelect(el, shift) {
+        const idx = Number(el.dataset.gi), on = el.checked;
+        if (shift && selAnchor !== null) {
+            const [a, b] = [Math.min(selAnchor, idx), Math.max(selAnchor, idx)];
+            for (let k = a; k <= b; k++) on ? selKeys.add(renderedKeys[k]) : selKeys.delete(renderedKeys[k]);
+        } else {
+            on ? selKeys.add(el.dataset.key) : selKeys.delete(el.dataset.key);
+        }
+        selAnchor = idx;
+        render();
+    }
+    function clearSelection() { selKeys.clear(); selAnchor = null; render(); }
+    function showToast(text) {
+        const t = $('toast'); t.textContent = text; t.classList.remove('hidden');
+        clearTimeout(showToast._t); showToast._t = setTimeout(() => t.classList.add('hidden'), 4000);
+    }
+    function bulkApplySelected(status) {
+        const gs = selectedGroups();
+        const onlyNew = $('bulk-only-new').checked;
+        const ids = [...new Set(gs.flatMap(g => g.items.filter(x => !onlyNew || (x.triage_status || 'new') === 'new').map(x => x.alert_id)))];
+        if (!ids.length) { alert('None of the selected alerts is untriaged. Untick "only untriaged alerts" to re-triage alerts that already have a status.'); return; }
+        if (!ws || ws.readyState !== 1) { alert('Not connected to the defensive server.'); return; }
+        if (ids.length >= 100 && !confirm(`Set ${ids.length} alerts in ${gs.length} groups to "${TRIAGE_LABEL[status]}"?`)) return;
+        const notes = $('bulk-note').value.slice(0, 5000);
+        for (let i = 0; i < ids.length; i += 1000) sendTriage(ids.slice(i, i + 1000), status, notes);  // server cap per update
+        showToast(`${TRIAGE_LABEL[status]}: ${ids.length} alerts in ${gs.length} group${gs.length === 1 ? '' : 's'}`);
+        $('bulk-note').value = ''; selKeys.clear(); selAnchor = null; render();
     }
 
     // ------------------------------------------------------------------ drawer
@@ -488,6 +558,7 @@
         const el = e.target.closest('[data-action]'); if (!el) return;
         const act = el.dataset.action;
         if (act === 'link') { e.stopPropagation(); return; }   // let MITRE links open normally
+        if (act === 'select') { e.stopPropagation(); onSelect(el, e.shiftKey); return; }   // keep the checkbox's own toggle
         e.preventDefault(); e.stopPropagation();
         if (act === 'toggle') toggleGroup(Number(el.dataset.gi));
         else if (act === 'open') openDrawer(el.dataset.id);
@@ -512,7 +583,17 @@
     $('search').addEventListener('input', scheduleRender);
     $('search-domains').addEventListener('input', () => filterNet('search-domains', 'live-domains'));
     $('search-ips').addEventListener('input', () => filterNet('search-ips', 'live-ips'));
-    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        if (drawerId) closeDrawer();
+        else if (selKeys.size && document.activeElement !== $('bulk-note')) clearSelection();
+    });
+    $('sel-all').addEventListener('change', e => {
+        renderedKeys.forEach(k => e.target.checked ? selKeys.add(k) : selKeys.delete(k));
+        selAnchor = null; render();
+    });
+    $('bulkbar').addEventListener('click', e => { const b = e.target.closest('[data-bulksel]'); if (b) bulkApplySelected(b.dataset.bulksel); });
+    $('bulk-clear').addEventListener('click', clearSelection);
     setInterval(scheduleRender, 30000);  // keep the "x minutes ago" labels fresh
 
     connect();

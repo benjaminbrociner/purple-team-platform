@@ -48,8 +48,42 @@
         <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm"><div class="text-[11px] font-bold uppercase text-slate-500">Resolved</div><div id="s-res" class="text-2xl font-black text-emerald-600">–</div></div>
     </section>
 
+    <div id="toolbar" class="flex flex-wrap items-center gap-3 mb-3 bg-white border border-slate-200 rounded-xl px-4 py-2 shadow-sm text-sm">
+        <label class="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer select-none" title="Select every incident the filters show">
+            <input type="checkbox" id="sel-all" class="w-4 h-4 accent-blue-600"> Select all shown
+        </label>
+        <span class="h-5 w-px bg-slate-200"></span>
+        <select id="f-state" class="bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold">
+            <option value="">All states</option><option value="open">Open</option><option value="resolved">Resolved</option>
+        </select>
+        <select id="f-sev" class="bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold">
+            <option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option>
+            <option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option>
+        </select>
+        <select id="f-sim" class="bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold" title="Whether the detections are proven to be your own offensive-engine runs">
+            <option value="">Any origin</option><option value="sim">Simulation (all proven)</option>
+            <option value="partial">Partly simulation</option><option value="none">Not a simulation</option>
+        </select>
+        <input id="f-q" type="search" placeholder="Filter: actor, incident id, technique, tactic…"
+               class="flex-1 min-w-[12rem] bg-slate-50 border border-slate-300 rounded-lg px-3 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-blue-400 focus:bg-white">
+        <span id="shown" class="text-xs text-slate-500"></span>
+    </div>
+
     <div id="list" class="space-y-3"></div>
-    <div id="empty" class="hidden text-center text-slate-400 py-20 text-sm">No incidents in this window. Run an attack from the offensive HUD, then come back.</div>
+    <div id="empty" class="hidden text-center text-slate-400 py-20 text-sm"></div>
+
+    <!-- Appears when one or more incidents are selected -->
+    <div id="bulkbar" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[min(96vw,1100px)] bg-slate-900 text-white rounded-xl shadow-2xl px-4 py-3 flex-wrap items-center gap-2">
+        <span id="bulk-count" class="text-sm font-bold mr-1"></span>
+        <input id="bulk-note" placeholder="optional note (applies to all)…" maxlength="5000"
+               class="flex-1 min-w-[10rem] text-xs text-slate-900 rounded px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-400">
+        <label class="text-xs flex items-center gap-1 text-slate-300 cursor-pointer select-none" title="Leave alerts you already triaged as they are">
+            <input type="checkbox" id="bulk-only-new" checked class="accent-blue-400"> only untriaged alerts
+        </label>
+        <span id="bulk-btns" class="flex gap-1.5"></span>
+        <button id="bulk-clear" class="text-xs text-slate-300 hover:text-white underline ml-1" title="Esc">Clear</button>
+    </div>
+    <div id="toast" class="hidden fixed top-4 right-4 z-50 bg-emerald-600 text-white text-sm font-semibold px-4 py-2 rounded-lg shadow-lg"></div>
 
 <script>
 const API = 'http://127.0.0.1:8082';
@@ -136,6 +170,8 @@ function card(i){
   <details class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden" data-id="${esc(i.id)}">
     <summary class="p-4 hover:bg-slate-50">
       <div class="flex items-start gap-3 flex-wrap">
+        <input type="checkbox" class="sel w-4 h-4 mt-0.5 shrink-0 accent-blue-600 cursor-pointer" data-sel="${esc(i.id)}"
+               title="Select (shift-click to select a range)" aria-label="Select incident ${esc(i.id)}">
         <span class="px-2 py-0.5 rounded-md text-xs font-black uppercase ${SEV[i.severity]||SEV.info}">${esc(i.severity)}</span>
         <span class="px-2 py-0.5 rounded-md text-[11px] font-bold ${i.resolved?'bg-emerald-100 text-emerald-700':'bg-blue-100 text-blue-700'}">${i.resolved?'Resolved':'Open · '+i.open_count}</span>
         ${simBadge(i.attribution)}
@@ -232,12 +268,117 @@ async function openReport(id){
   } catch { if(w) w.document.body.firstChild.textContent = 'Could not reach the validation API (:8082).'; }
 }
 
+// ---- multi-select + bulk triage across incidents ------------------------------------
+let incOrder = [];            // incidents in API (priority) order
+let shownIds = [];            // ids currently rendered (after filters), in order
+const selected = new Set();
+let lastSelIdx = null;        // anchor for shift-click ranges
+let pendingToast = null;
+
+function matches(i){
+  const st = $('#f-state').value, sv = $('#f-sev').value, sm = $('#f-sim').value;
+  const q = $('#f-q').value.trim().toLowerCase();
+  if (st === 'open' && i.resolved) return false;
+  if (st === 'resolved' && !i.resolved) return false;
+  if (sv && i.severity !== sv) return false;
+  const a = i.attribution || {};
+  if (sm === 'sim' && !a.simulated) return false;
+  if (sm === 'partial' && !a.partial) return false;
+  if (sm === 'none' && a.matched) return false;
+  if (q) {
+    const hay = [i.id, i.actor, ...i.tactics, ...i.techniques.map(t => `${t.id} ${t.name}`)].join(' ').toLowerCase();
+    if (!q.split(/\s+/).every(w => hay.includes(w))) return false;
+  }
+  return true;
+}
+
+function selectedIncidents(){ return [...selected].map(id => incidentsById[id]).filter(Boolean); }
+
+function updateSelUI(){
+  document.querySelectorAll('input.sel').forEach(cb => {
+    const on = selected.has(cb.dataset.sel);
+    cb.checked = on;
+    cb.closest('details').classList.toggle('ring-2', on);
+    cb.closest('details').classList.toggle('ring-blue-400', on);
+  });
+  const nSel = shownIds.filter(id => selected.has(id)).length;
+  $('#sel-all').checked = shownIds.length > 0 && nSel === shownIds.length;
+  $('#sel-all').indeterminate = nSel > 0 && nSel < shownIds.length;
+  const incs = selectedIncidents();
+  const alerts = incs.reduce((s, i) => s + i.alert_count, 0);
+  const untriaged = incs.reduce((s, i) => s + (i.new_alert_ids?.length || 0), 0);
+  $('#bulkbar').classList.toggle('hidden', !incs.length);
+  $('#bulkbar').classList.toggle('flex', !!incs.length);
+  document.body.classList.toggle('pb-28', !!incs.length);   // keep the last card above the bar
+  $('#bulk-count').textContent = `${incs.length} incident${incs.length === 1 ? '' : 's'} selected · ${alerts} alerts (${untriaged} untriaged)`;
+}
+
+function onSelClick(e){
+  e.stopPropagation();                       // a checkbox click must not expand the card
+  const cb = e.currentTarget, idx = shownIds.indexOf(cb.dataset.sel);
+  if (e.shiftKey && lastSelIdx !== null) {
+    const [a, b] = [Math.min(lastSelIdx, idx), Math.max(lastSelIdx, idx)];
+    for (let k = a; k <= b; k++) cb.checked ? selected.add(shownIds[k]) : selected.delete(shownIds[k]);
+  } else {
+    cb.checked ? selected.add(cb.dataset.sel) : selected.delete(cb.dataset.sel);
+  }
+  lastSelIdx = idx;
+  updateSelUI();
+}
+
+function clearSelection(){ selected.clear(); lastSelIdx = null; updateSelUI(); }
+
+function showToast(text){
+  const t = $('#toast'); t.textContent = text; t.classList.remove('hidden');
+  clearTimeout(showToast._t); showToast._t = setTimeout(() => t.classList.add('hidden'), 4000);
+}
+
+function bulkApply(status){
+  const incs = selectedIncidents();
+  const onlyNew = $('#bulk-only-new').checked;
+  const ids = [...new Set(incs.flatMap(i => onlyNew ? (i.new_alert_ids || []) : i.alert_ids))];
+  if (!ids.length) {
+    alert('None of the selected incidents has untriaged alerts. Untick "only untriaged alerts" to re-triage alerts that already have a status.');
+    return;
+  }
+  if (!wsReady || !ws || ws.readyState !== 1) { alert('Live triage channel (:8765) is offline — is purple-defensive running?'); return; }
+  const label = TRIAGE[status][0];
+  if (ids.length >= 100 && !confirm(`Set ${ids.length} alerts in ${incs.length} incidents to "${label}"?`)) return;
+  const note = $('#bulk-note').value.slice(0, 5000);
+  pendingToast = `${label}: ${ids.length} alerts in ${incs.length} incident${incs.length === 1 ? '' : 's'}`;
+  $('#bulk-count').textContent = `Applying ${label} to ${ids.length} alerts…`;
+  awaitDeltas(ids.length, Math.min(30000, 4000 + ids.length * 10));
+  for (let k = 0; k < ids.length; k += 1000)          // server cap per TRIAGE_UPDATE
+    ws.send(JSON.stringify({ type: 'TRIAGE_UPDATE', alert_ids: ids.slice(k, k + 1000), status, notes: note }));
+  selected.clear(); lastSelIdx = null; $('#bulk-note').value = '';
+}
+
+function render(){
+  const list = incOrder.filter(matches);
+  shownIds = list.map(i => i.id);
+  for (const id of [...selected]) if (!shownIds.includes(id)) selected.delete(id);   // never act on hidden ones
+  $('#shown').textContent = `Showing ${list.length} of ${incOrder.length}`;
+  $('#empty').textContent = incOrder.length ? 'No incidents match the filters.'
+                                            : 'No incidents in this window. Run an attack from the offensive HUD, then come back.';
+  $('#empty').classList.toggle('hidden', list.length > 0);
+  $('#list').innerHTML = list.map(card).join('');
+  document.querySelectorAll('details').forEach(det => {
+    det.addEventListener('toggle', () => { if (det.open) loadMembers(det); });
+  });
+  document.querySelectorAll('[data-report]').forEach(b => {
+    b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openReport(b.dataset.report); });
+  });
+  document.querySelectorAll('input.sel').forEach(cb => cb.addEventListener('click', onSelClick));
+  updateSelUI();
+}
+
 async function load(){
   $('#list').innerHTML = '<div class="text-center text-slate-400 py-10 text-sm">◌ Correlating…</div>';
   try {
     const q = new URLSearchParams({hours:$('#hours').value, gap:$('#gap').value});
     const d = await (await fetch(`${API}/api/incidents?${q}`)).json();
     const incs = d.incidents || [];
+    incOrder = incs;
     incidentsById = Object.fromEntries(incs.map(i => [i.id, i]));
     const closable = incs.reduce((s, i) => s + (i.sim_new_alert_ids?.length || 0), 0);
     $('#autoclose').textContent = closable ? `Auto-close simulations (${closable})` : 'No simulations to close';
@@ -247,14 +388,8 @@ async function load(){
     $('#s-crit').textContent = incs.filter(i=>i.severity==='critical').length;
     $('#s-high').textContent = incs.filter(i=>i.severity==='high').length;
     $('#s-res').textContent = incs.filter(i=>i.resolved).length;
-    $('#empty').classList.toggle('hidden', incs.length>0);
-    $('#list').innerHTML = incs.map(card).join('');
-    document.querySelectorAll('details').forEach(det=>{
-      det.addEventListener('toggle', ()=>{ if(det.open) loadMembers(det); });
-    });
-    document.querySelectorAll('[data-report]').forEach(b=>{
-      b.addEventListener('click', e=>{ e.preventDefault(); e.stopPropagation(); openReport(b.dataset.report); });
-    });
+    render();
+    if (pendingToast) { showToast(pendingToast); pendingToast = null; }
     if(reopenId){
       const det = document.querySelector(`details[data-id="${CSS.escape(reopenId)}"]`);
       reopenId = null;
@@ -266,8 +401,21 @@ async function load(){
 }
 
 $('#autoclose').addEventListener('click', autoClose);
-$('#hours').addEventListener('change', load);
-$('#gap').addEventListener('change', load);
+$('#hours').addEventListener('change', () => { clearSelection(); load(); });
+$('#gap').addEventListener('change', () => { clearSelection(); load(); });   // incident ids change with the gap
+['#f-state', '#f-sev', '#f-sim'].forEach(s => $(s).addEventListener('change', render));
+$('#f-q').addEventListener('input', render);
+$('#sel-all').addEventListener('change', e => {
+  shownIds.forEach(id => e.target.checked ? selected.add(id) : selected.delete(id));
+  lastSelIdx = null; updateSelUI();
+});
+$('#bulk-btns').innerHTML = BULK_BTN.map(([s, l]) =>
+  `<button data-bulk="${s}" class="text-xs font-bold px-2.5 py-1 rounded ${{investigating:'bg-amber-400 text-amber-950 hover:bg-amber-300',
+    true_positive:'bg-red-500 hover:bg-red-400', false_positive:'bg-emerald-500 hover:bg-emerald-400',
+    closed:'bg-slate-600 hover:bg-slate-500'}[s]}">${l}</button>`).join('');
+$('#bulk-btns').addEventListener('click', e => { const b = e.target.closest('[data-bulk]'); if (b) bulkApply(b.dataset.bulk); });
+$('#bulk-clear').addEventListener('click', clearSelection);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && selected.size && document.activeElement !== $('#bulk-note')) clearSelection(); });
 load();
 </script>
 </body>

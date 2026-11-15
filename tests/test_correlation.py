@@ -122,6 +122,7 @@ def test_worst_severity_and_triage_rollup(db):
     (inc,) = incidents(path)
     assert inc["severity"] == "critical"
     assert inc["triage"] == {"false_positive": 1, "new": 1}
+    assert inc["new_alert_ids"] == ["b"]       # what bulk actions touch by default
     assert inc["open_count"] == 1 and not inc["resolved"]
 
 
