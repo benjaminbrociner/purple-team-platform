@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import ssl
 import time
 import urllib.error
@@ -186,38 +187,71 @@ class WazuhAPI:
 _seq = [int(time.time()) % 100000]
 
 
-def audit_execve_event(argv, exe=None, uid=1000, auid=4294967295, cwd="/home/analyst"):
-    """Builds an auditd SYSCALL+EXECVE+CWD event in the grouped form the agent sends.
+_SEARCH_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Fallback only, for tools not installed on this host. On Ubuntu 26.04 some GNU tools sit
+# beside uutils under a gnu-prefixed name (cp -> /usr/bin/gnucp).
+_GNU_ALIAS = {"cp": "gnucp", "mv": "gnumv", "rm": "gnurm"}
 
-    Arguments containing spaces are hex-encoded, exactly like auditd does, so tests
-    reflect what Wazuh can and can't see.
+
+def resolve_exec(argv):
+    """What the kernel would record for this exec ON THIS HOST: (exe, audited argv, paths).
+
+    Real exe values often differ from the command name, and rules keyed on the name then
+    miss real attacks: pkill runs /usr/bin/pgrep, iptables runs xtables-nft-multi, uutils
+    tools run from /usr/lib/cargo/bin/coreutils/, and a script like ufw runs its #!
+    interpreter (exe python3.14, argv "/usr/bin/python3 /usr/sbin/ufw disable").
+    `paths` are the PATH records' names (script, interpreter) before the loader.
+    """
+    name = argv[0]
+    path = name if "/" in name else shutil.which(name, path=_SEARCH_PATH)
+    if not path:
+        base = name.split("/")[-1]
+        guess = name if name.startswith("/") else f"/usr/bin/{base}"
+        return f"/usr/bin/{_GNU_ALIAS.get(base, base)}", list(argv), [guess]
+    real = os.path.realpath(path)
+    try:
+        with open(real, "rb") as f:
+            head = f.readline(256)
+    except OSError:
+        head = b""
+    if head.startswith(b"#!"):
+        interp, *opt = head[2:].decode(errors="replace").strip().split(None, 1)
+        return os.path.realpath(interp), [interp, *opt, path, *argv[1:]], [path, interp]
+    return real, list(argv), [path]
+
+
+def audit_execve_event(argv, exe=None, uid=1000, auid=4294967295, cwd="/home/analyst"):
+    """Builds an auditd SYSCALL+EXECVE+CWD+PATH+PROCTITLE event in the grouped form the agent sends.
+
+    The binary is resolved like the kernel resolves it on this host (resolve_exec), and
+    arguments containing spaces are hex-encoded exactly like auditd does, so tests reflect
+    what Wazuh will really see.
     """
     _seq[0] += 1
     ts, n = f"{int(time.time())}.000", _seq[0]
-    # On Ubuntu 26.04 some GNU tools are kept beside uutils under a gnu-prefixed name;
-    # the auditd exe reflects that (cp -> /usr/bin/gnucp), which rules must account for.
-    GNU_ALIAS = {"cp": "gnucp", "mv": "gnumv", "rm": "gnurm"}
     base = argv[0].split("/")[-1]
-    exe = exe or f"/usr/bin/{GNU_ALIAS.get(base, base)}"
+    real_exe, argv, paths = resolve_exec(argv)
+    exe = exe or real_exe
     comm = base[:15]
 
     def enc(a):
         return a.encode().hex().upper() if (" " in a or '"' in a) else f'"{a}"'
 
     args = " ".join(f"a{i}={enc(a)}" for i, a in enumerate(argv))
-    # Real execve events also carry PATH records (item 0 = the binary as invoked, item 1 =
-    # the dynamic loader) and a PROCTITLE. Keep them: built-in rules key on the fields they
-    # produce (e.g. 92603 needs audit.file.name), and without them a test can pass while the
-    # real event is claimed by a different rule. Seen with T1570/scp on 2026-11-15.
-    path0 = argv[0] if argv[0].startswith("/") else f"/usr/bin/{base}"
+    # Real execve events also carry PATH records (the binary or script as invoked, a script's
+    # interpreter, then the dynamic loader) and a PROCTITLE. Keep them: built-in rules key on
+    # the fields they produce (e.g. 92603 needs audit.file.name), and without them a test can
+    # pass while the real event is claimed by a different rule (T1570/scp, 2026-11-15).
     proctitle = "\0".join(argv).encode().hex().upper()
+    names = paths + ["/lib64/ld-linux-x86-64.so.2"]
+    path_records = "".join(
+        f'type=PATH msg=audit({ts}:{n}): item={i} name="{p}" inode={7602188 + i} dev=103:02 mode=0100755 '
+        f'ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0 '
+        for i, p in enumerate(names))
     return (f'type=SYSCALL msg=audit({ts}:{n}): arch=c000003e syscall=59 success=yes exit=0 a0=1 a1=2 a2=3 a3=0 '
-            f'items=2 ppid=1000 pid=2000 auid={auid} uid={uid} gid={uid} euid={uid} suid={uid} fsuid={uid} '
+            f'items={len(names)} ppid=1000 pid=2000 auid={auid} uid={uid} gid={uid} euid={uid} suid={uid} fsuid={uid} '
             f'egid={uid} sgid={uid} fsgid={uid} tty=(none) ses=4294967295 comm="{comm}" exe="{exe}" '
             f'key="audit-wazuh-c" type=EXECVE msg=audit({ts}:{n}): argc={len(argv)} {args} '
             f'type=CWD msg=audit({ts}:{n}): cwd="{cwd}" '
-            f'type=PATH msg=audit({ts}:{n}): item=0 name="{path0}" inode=7602188 dev=103:02 mode=0100755 '
-            f'ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0 '
-            f'type=PATH msg=audit({ts}:{n}): item=1 name="/lib64/ld-linux-x86-64.so.2" inode=7603081 dev=103:02 '
-            f'mode=0100755 ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0 '
+            f'{path_records}'
             f'type=PROCTITLE msg=audit({ts}:{n}): proctitle={proctitle}')

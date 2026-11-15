@@ -85,9 +85,13 @@
   <!-- ===================== Discovery (TA0007) ===================== -->
 
   <rule id="100200" level="3">
+    <!-- Keyed on audit.command (the kernel's comm = the name that was INVOKED), not audit.exe:
+         on this host scripts run their interpreter (ufw->python3, adduser->perl, which/service->dash)
+         and symlinks resolve elsewhere (pkill->pgrep, iptables->xtables-nft-multi, awk->mawk), so an
+         exe regex silently missed them. Trade-off: renaming a binary (T1036.003) evades a name match. -->
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(uname|hostnamectl|lsb_release)$</field>
-    <description>Discovery: system information command $(audit.exe) run by uid $(audit.uid)</description>
+    <field name="audit.command" type="pcre2">^(uname|hostnamectl|lsb_release)$</field>
+    <description>Discovery: system information command $(audit.command) run by uid $(audit.uid)</description>
     <mitre><id>T1082</id></mitre>
     <group>purple_discovery,</group>
   </rule>
@@ -138,10 +142,14 @@
   <!-- ===================== Credential Access ===================== -->
 
   <rule id="100220" level="7">
+    <!-- Keyed on audit.command (the kernel's comm = the name that was INVOKED), not audit.exe:
+         on this host scripts run their interpreter (ufw->python3, adduser->perl, which/service->dash)
+         and symlinks resolve elsewhere (pkill->pgrep, iptables->xtables-nft-multi, awk->mawk), so an
+         exe regex silently missed them. Trade-off: renaming a binary (T1036.003) evades a name match. -->
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(grep|egrep|fgrep|rg|ag|ack)$</field>
+    <field name="audit.command" type="pcre2">^(grep|egrep|fgrep|rg|ag|ack)$</field>
     <match type="pcre2">(?i)a\d+="[^"]*(password|passwd=|secret|credential|api_?key|private_?key|aws_access)</match>
-    <description>Credential hunting: $(audit.exe) searching for secrets by uid $(audit.uid)</description>
+    <description>Credential hunting: $(audit.command) searching for secrets by uid $(audit.uid)</description>
     <mitre><id>T1552.001</id></mitre>
     <group>purple_credential_search,</group>
   </rule>
@@ -171,9 +179,13 @@
   <!-- ===================== Persistence ===================== -->
 
   <rule id="100240" level="8">
+    <!-- Keyed on audit.command (the kernel's comm = the name that was INVOKED), not audit.exe:
+         on this host scripts run their interpreter (ufw->python3, adduser->perl, which/service->dash)
+         and symlinks resolve elsewhere (pkill->pgrep, iptables->xtables-nft-multi, awk->mawk), so an
+         exe regex silently missed them. Trade-off: renaming a binary (T1036.003) evades a name match. -->
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(useradd|adduser|newusers)$</field>
-    <description>Local account creation attempt with $(audit.exe) by uid $(audit.uid)</description>
+    <field name="audit.command" type="pcre2">^(useradd|adduser|newusers)$</field>
+    <description>Local account creation attempt with $(audit.command) by uid $(audit.uid)</description>
     <mitre><id>T1136.001</id></mitre>
   </rule>
 
@@ -224,9 +236,13 @@
 
   <!-- T1057 process discovery: ps aux is caught by built-in 92604; this covers ps -ef, top, pgrep. -->
   <rule id="100280" level="3">
+    <!-- Keyed on audit.command (the kernel's comm = the name that was INVOKED), not audit.exe:
+         on this host scripts run their interpreter (ufw->python3, adduser->perl, which/service->dash)
+         and symlinks resolve elsewhere (pkill->pgrep, iptables->xtables-nft-multi, awk->mawk), so an
+         exe regex silently missed them. Trade-off: renaming a binary (T1036.003) evades a name match. -->
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(pgrep|pstree|htop)$</field>
-    <description>Discovery: process discovery with $(audit.exe) by uid $(audit.uid)</description>
+    <field name="audit.command" type="pcre2">^(pgrep|pstree|htop)$</field>
+    <description>Discovery: process discovery with $(audit.command) by uid $(audit.uid)</description>
     <mitre><id>T1057</id></mitre>
     <group>purple_discovery,</group>
   </rule>
@@ -266,10 +282,14 @@
     <group>purple_discovery,</group>
   </rule>
   <rule id="100285" level="4">
+    <!-- Keyed on audit.command (the kernel's comm = the name that was INVOKED), not audit.exe:
+         on this host scripts run their interpreter (ufw->python3, adduser->perl, which/service->dash)
+         and symlinks resolve elsewhere (pkill->pgrep, iptables->xtables-nft-multi, awk->mawk), so an
+         exe regex silently missed them. Trade-off: renaming a binary (T1036.003) evades a name match. -->
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(cat|less|more|head|tail|cut|awk|sort)$</field>
+    <field name="audit.command" type="pcre2">^(cat|less|more|head|tail|cut|awk|mawk|gawk|nawk|sort)$</field>
     <match type="pcre2">a\d+="/etc/(passwd|group)"</match>
-    <description>Discovery: /etc/passwd or /etc/group read with $(audit.exe) by uid $(audit.uid)</description>
+    <description>Discovery: /etc/passwd or /etc/group read with $(audit.command) by uid $(audit.uid)</description>
     <mitre><id>T1087.001</id></mitre>
     <group>purple_discovery,</group>
   </rule>
@@ -293,8 +313,12 @@
 
   <!-- T1518.001 security software discovery -->
   <rule id="100288" level="5">
+    <!-- Keyed on audit.command (the kernel's comm = the name that was INVOKED), not audit.exe:
+         on this host scripts run their interpreter (ufw->python3, adduser->perl, which/service->dash)
+         and symlinks resolve elsewhere (pkill->pgrep, iptables->xtables-nft-multi, awk->mawk), so an
+         exe regex silently missed them. Trade-off: renaming a binary (T1036.003) evades a name match. -->
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(systemctl|service|which|command)$</field>
+    <field name="audit.command" type="pcre2">^(systemctl|service|which)$</field>
     <match type="pcre2">a\d+="(wazuh-agent|auditd|auditctl|clamav|falcon|crowdstrike|firewalld|ufw|apparmor|snort|suricata|osquery)"</match>
     <description>Discovery: looking for security software ($(audit.execve.a2)) by uid $(audit.uid)</description>
     <mitre><id>T1518.001</id></mitre>
@@ -505,17 +529,25 @@
 
   <!-- ===================== Defense Impairment ===================== -->
   <rule id="100617" level="10">
+    <!-- Keyed on audit.command (the kernel's comm = the name that was INVOKED), not audit.exe:
+         on this host scripts run their interpreter (ufw->python3, adduser->perl, which/service->dash)
+         and symlinks resolve elsewhere (pkill->pgrep, iptables->xtables-nft-multi, awk->mawk), so an
+         exe regex silently missed them. Trade-off: renaming a binary (T1036.003) evades a name match. -->
     <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(pkill|killall)$</field>
+    <field name="audit.command" type="pcre2">^(pkill|killall)$</field>
     <match type="pcre2">a\d+="[^"]*(wazuh|auditd|clamav|clamd|falcon|crowdstrike|osquery|suricata)[^"]*"</match>
     <description>Defense impairment: killing a security tool's process by uid $(audit.uid)</description>
     <mitre><id>T1562.001</id></mitre>
   </rule>
   <rule id="100618" level="9">
-    <if_sid>80792</if_sid>
-    <field name="audit.exe" type="pcre2">/(ufw|iptables|ip6tables|nft|firewall-cmd)$</field>
+    <!-- Keyed on audit.command (the kernel's comm = the name that was INVOKED), not audit.exe:
+         on this host scripts run their interpreter (ufw->python3, adduser->perl, which/service->dash)
+         and symlinks resolve elsewhere (pkill->pgrep, iptables->xtables-nft-multi, awk->mawk), so an
+         exe regex silently missed them. Trade-off: renaming a binary (T1036.003) evades a name match. -->
+    <if_sid>80792, 92600</if_sid>
+    <field name="audit.command" type="pcre2">^(ufw|iptables|ip6tables|nft|firewall-cmd)$</field>
     <match type="pcre2">a\d+="(disable|-F|--flush|flush|-X|stop|off)"</match>
-    <description>Defense impairment: disabling/flushing the firewall with $(audit.exe) by uid $(audit.uid)</description>
+    <description>Defense impairment: disabling/flushing the firewall with $(audit.command) by uid $(audit.uid)</description>
     <mitre><id>T1562.004</id></mitre>
   </rule>
   <rule id="100619" level="11">
