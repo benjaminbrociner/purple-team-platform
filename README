@@ -10,7 +10,8 @@ signature.
 All services listen on 127.0.0.1 only.
 
   In numbers: 50 ATT&CK techniques across all 15 tactics, 65 hand-written Wazuh rules,
-  8 custom Suricata rules, 19 evidence-scoped suppressions, 119 offline tests.
+  8 custom Suricata rules, 19 evidence-scoped suppressions, 229 offline tests.
+  Validation: 49/49 techniques detected on this host, mean time to detect 1.1s.
 
 
 DASHBOARDS
@@ -99,6 +100,16 @@ AUDITD CAPTURE NOTES
   T1570 rule win). The test events now mirror real auditd; if logtest and a live alert ever
   disagree on the rule id, make the local rule a child of the built-in that won.
 
+  audit.exe vs audit.command: audit.exe is what the kernel RAN, often not the command's name.
+  Scripts run their interpreter (ufw -> python3, adduser -> perl, which/service -> dash) and
+  symlinks resolve elsewhere (pkill -> pgrep, iptables -> xtables-nft-multi). To match a tool by
+  the name it was invoked with, use audit.command. common/wazuh_api.resolve_exec builds test
+  events the way the kernel resolves binaries here, and tests/test_rule_exe_resolution.py
+  fails if a rule's exe regex can't match what a named tool really runs.
+
+  Heavy concurrent activity can interleave audit records mid-event; the agent then sends the
+  event in pieces and nothing matches. Don't run setup scripts or upgrades during a catalog run.
+
 ATTACK TARGETS (Offensive HUD)
 ------------------------------
   The "Target" selector decides where an attack runs:
@@ -179,7 +190,7 @@ QUICK CHECKS
 
   Is auditd feeding Wazuh?   sudo ausearch -k audit-wazuh-c -ts recent | tail
   Is the LLM up?             curl -s http://127.0.0.1:1234/v1/models
-  Tests:                     .venv/bin/python -m pytest -q        (119 offline tests)
+  Tests:                     .venv/bin/python -m pytest -q        (229 offline tests)
                              .venv/bin/python scripts/wazuh_rules.py test   (176 cases in live Wazuh)
 
 
