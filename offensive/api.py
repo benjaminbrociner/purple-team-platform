@@ -185,34 +185,35 @@ def plan_execution(technique: dict, command: str, target: dict):
     return command, True, False, "this host"
 
 
-async def execute_attack(request):
-    data = await request.json()
-    technique_id = data.get("technique_id")
-    target_name = data.get("target") or "localhost"
+async def run_technique(technique_id, target_name="localhost", operation_id=None):
+    """Run one catalog technique on a target and log the provenance receipt.
 
+    Returns (http_status, body). Shared by /api/execute and multi-step operations, so
+    both run, classify and log exactly the same way.
+    """
     try:
         plan = await OffensiveCommandGenerator().generate_command(technique_id)
     except KeyError:
-        return web.json_response({"success": False, "technique_id": technique_id, "command": "",
-                                  "outcome": "failed", "reason": f"Unknown technique {technique_id!r}"}, status=400)
+        return 400, {"success": False, "technique_id": technique_id, "command": "",
+                     "outcome": "failed", "reason": f"Unknown technique {technique_id!r}"}
     try:
         target = targets_mod.get_target(target_name)
     except targets_mod.TargetError as e:
-        return web.json_response({"success": False, "technique_id": technique_id, "command": plan["command"],
-                                  "outcome": "failed", "reason": str(e)}, status=400)
+        return 400, {"success": False, "technique_id": technique_id, "command": plan["command"],
+                     "outcome": "failed", "reason": str(e)}
 
     technique = CATALOG[technique_id]
     argv_or_cmd, shell, remote, where = plan_execution(technique, plan["command"], target)
     if remote:
         ok, why = targets_mod.ssh_available_for(target)
         if not ok:
-            return web.json_response({"success": False, "technique_id": technique_id, "command": plan["command"],
-                                      "outcome": "prerequisite_missing", "reason": why, "ran_on": where}, status=400)
+            return 400, {"success": False, "technique_id": technique_id, "command": plan["command"],
+                         "outcome": "prerequisite_missing", "reason": why, "ran_on": where}
 
     key = (technique_id, target["name"])
     if key in running:
-        return web.json_response({"success": False, "technique_id": technique_id, "command": plan["command"],
-                                  "outcome": "busy", "reason": "This technique is already running on this target."}, status=409)
+        return 409, {"success": False, "technique_id": technique_id, "command": plan["command"],
+                     "outcome": "busy", "reason": "This technique is already running on this target."}
 
     running.add(key)
     try:
@@ -239,11 +240,13 @@ async def execute_attack(request):
         "outcome": outcome,
         "output": reason[:500],
     }
+    if operation_id:
+        receipt["operation_id"] = operation_id
     os.makedirs(os.path.dirname(EXECUTION_LOG), exist_ok=True)
     with open(EXECUTION_LOG, "a") as f:
         f.write(json.dumps(receipt) + "\n")
 
-    return web.json_response({
+    return 200, {
         "technique_id": technique_id,
         "command": shown,
         "ran_on": where,
@@ -253,7 +256,13 @@ async def execute_attack(request):
         "outcome": outcome,
         "hint": hint,
         "reason": reason[:300],
-    })
+    }
+
+
+async def execute_attack(request):
+    data = await request.json()
+    status, body = await run_technique(data.get("technique_id"), data.get("target") or "localhost")
+    return web.json_response(body, status=status)
 
 
 # ------------------------------------------------------------------ targets
@@ -297,15 +306,10 @@ async def test_target_handler(request):
     return web.json_response({"ok": False, "detail": hint or out[:200] or "SSH failed."})
 
 
-async def detection(request):
-    """First sensor alert for a technique since a run started (what the HUD polls)."""
-    technique_id = request.query.get("technique_id", "")
-    try:
-        since = datetime.fromisoformat(request.query.get("since", "").replace("Z", "+00:00"))
-    except ValueError:
-        return web.json_response({"error": "bad 'since'"}, status=400)
-    # Stored times are UTC ISO strings compared as text, so the bounds must be UTC too.
+def find_detection(technique_id, since):
+    """First sensor alert for a technique within [since-5s, since+10min] (shared by the HUD and operations)."""
     since = since.replace(tzinfo=timezone.utc) if since.tzinfo is None else since.astimezone(timezone.utc)
+    # Stored times are UTC ISO strings compared as text, so the bounds must be UTC too.
     lower = (since - timedelta(seconds=5)).isoformat()
     upper = (since + timedelta(minutes=10)).isoformat()
     try:
@@ -313,18 +317,84 @@ async def detection(request):
                        f"WHERE source IN ({','.join('?' * len(DETECTION_SOURCES))}) AND suppressed_by IS NULL AND received_at >= ? AND received_at <= ? "
                        f"ORDER BY received_at", (*DETECTION_SOURCES, lower, upper))
     except sqlite3.Error as e:
-        return web.json_response({"detected": False, "error": str(e)})
+        return {"detected": False, "error": str(e)}
     for row in rows:
         alert = json.loads(row["raw_payload"])
         if any(technique_matches(t, technique_id) for t in alert.get("mitre_techniques") or []):
             received = datetime.fromisoformat(row["received_at"])
             rule = alert.get("payload", {}).get("rule", {})
-            return web.json_response({
-                "detected": True, "alert_id": row["alert_id"], "source": row["source"],
-                "rule_name": row["rule_name"], "rule_id": rule.get("id"), "level": rule.get("level"),
-                "delay_seconds": round(max(0.0, (received - since).total_seconds()), 1),
-            })
-    return web.json_response({"detected": False})
+            return {"detected": True, "alert_id": row["alert_id"], "source": row["source"],
+                    "rule_name": row["rule_name"], "rule_id": rule.get("id"), "level": rule.get("level"),
+                    "delay_seconds": round(max(0.0, (received - since).total_seconds()), 1)}
+    return {"detected": False}
+
+
+async def detection(request):
+    """First sensor alert for a technique since a run started (what the HUD polls)."""
+    try:
+        since = datetime.fromisoformat(request.query.get("since", "").replace("Z", "+00:00"))
+    except ValueError:
+        return web.json_response({"error": "bad 'since'"}, status=400)
+    return web.json_response(find_detection(request.query.get("technique_id", ""), since))
+
+
+# ------------------------------------------------------------------ operations (scenarios, blind exercises)
+
+from offensive import operations as ops_mod
+
+_op_tasks = set()   # keep references so running operations aren't garbage-collected
+
+
+async def list_scenarios(request):
+    return web.json_response({"scenarios": ops_mod.scenarios()})
+
+
+async def start_operation(request):
+    b = await request.json()
+    try:
+        op = ops_mod.create(scenario=str(b.get("scenario") or "random"), blind=bool(b.get("blind")),
+                            size=b.get("size") or None, delay=b.get("delay") or 4, noise=bool(b.get("noise")),
+                            target=str(b.get("target") or "localhost"))
+    except (ValueError, TypeError) as e:
+        return web.json_response({"error": str(e)}, status=409)
+    task = asyncio.create_task(ops_mod.run(op, run_technique))
+    _op_tasks.add(task)
+    task.add_done_callback(_op_tasks.discard)
+    return web.json_response(ops_mod.public(op))
+
+
+async def list_operations(request):
+    return web.json_response({"operations": [ops_mod.public(o) for o in ops_mod.all_ops()[:50]]})
+
+
+async def get_operation(request):
+    try:
+        return web.json_response(ops_mod.public(ops_mod.load(request.query.get("id", ""))))
+    except KeyError as e:
+        return web.json_response({"error": str(e).strip("'\"")}, status=404)
+
+
+async def answer_operation(request):
+    b = await request.json()
+    answer = [str(t) for t in (b.get("techniques") or [])][:100]
+    try:
+        op = ops_mod.submit(str(b.get("id", "")), answer, find_detection)
+    except KeyError as e:
+        return web.json_response({"error": str(e).strip("'\"")}, status=404)
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=409)
+    return web.json_response(op)
+
+
+async def reveal_operation(request):
+    b = await request.json()
+    try:
+        op = ops_mod.reveal(str(b.get("id", "")), find_detection)
+    except KeyError as e:
+        return web.json_response({"error": str(e).strip("'\"")}, status=404)
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=409)
+    return web.json_response(op)
 
 
 async def preflight_options(request):
@@ -341,6 +411,13 @@ app.router.add_get("/api/targets", list_targets_handler)
 app.router.add_post("/api/targets/add", add_target_handler)
 app.router.add_post("/api/targets/delete", delete_target_handler)
 app.router.add_post("/api/targets/test", test_target_handler)
+app.router.add_get("/api/scenarios", list_scenarios)
+app.router.add_get("/api/operations", list_operations)
+app.router.add_post("/api/operations", start_operation)
+app.router.add_get("/api/operation", get_operation)
+app.router.add_post("/api/operation/answer", answer_operation)
+app.router.add_post("/api/operation/reveal", reveal_operation)
 
 if __name__ == "__main__":
+    ops_mod.mark_interrupted()
     web.run_app(app, host=BIND_HOST, port=8081)

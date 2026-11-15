@@ -21,7 +21,39 @@ analysis_starting = False   # set before the first await so a double-click can't
 deploy_state = {"running": False, "action": None, "technique": None, "log": [], "ok": None, "finished_at": None}
 
 
+ACTIVE_EXERCISE = "data/offensive/active_exercise.json"
+
+
+def _blind_exercise():
+    """The unrevealed blind exercise, if any (written by offensive/operations.py)."""
+    try:
+        with open(ACTIVE_EXERCISE) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _hide_attribution(inc):
+    """During a blind exercise, don't say which detections were the platform's own simulation."""
+    a = inc.get("attribution") or {}
+    inc["attribution"] = {"matched": 0, "tagged": a.get("tagged", 0), "window_s": a.get("window_s"),
+                          "simulated": False, "partial": False, "hidden": True}
+    inc["sim_new_alert_ids"] = []
+    for m in inc.get("members") or []:
+        m["simulated"] = False
+    return inc
+
+
+async def exercise_active(request):
+    ex = _blind_exercise()
+    return web.json_response({"active": bool(ex), **(ex or {})})
+
+
 async def get_dashboard_data(request):
+    blind = _blind_exercise()
+    if blind:   # validation results would list exactly which techniques just ran
+        return web.json_response({"blind_exercise": blind, "report": {}, "rules": [], "history": [],
+                                  "is_analyzing": False, "adopted": {}, "deploy": {}, "decisions": {}})
     report = {"total_emulations": 0, "detected_count": 0, "gap_count": 0, "results": [], "ai_errors": []}
     if os.path.exists(REPORT_PATH):
         try:
@@ -86,6 +118,9 @@ async def _spawn_analysis(extra_args, extra_env):
 
 
 async def trigger_run(request):
+    if _blind_exercise():
+        return web.json_response({"status": "error", "message": "A blind exercise is in progress: the gap analysis "
+                                  "would reveal which techniques ran. Submit or reveal it first (Operations page)."}, status=409)
     busy = _busy_response()
     if busy:
         return busy
@@ -295,7 +330,7 @@ async def incident_report(request):
         return web.json_response({"error": "key required"}, status=400)
     try:
         from validation.incident_report import build
-        return web.json_response({"markdown": build(key)})
+        return web.json_response({"markdown": build(key, include_execution=not _blind_exercise())})
     except Exception as e:
         return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
 
@@ -315,6 +350,8 @@ async def incidents(request):
         gap = _clamp(request, "gap", 10, 1, 240)
         incs = build_incidents(hours=hours, gap_minutes=gap)
         summary = [{k: v for k, v in i.items() if k != "members"} for i in incs]
+        if _blind_exercise():
+            summary = [_hide_attribution(i) for i in summary]
         return web.json_response({"incidents": summary, "hours": hours, "gap": gap})
     except Exception as e:
         return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
@@ -329,7 +366,7 @@ async def incident_detail(request):
         gap = _clamp(request, "gap", 10, 1, 240)
         for i in build_incidents(hours=hours, gap_minutes=gap):
             if i["id"] == iid:
-                return web.json_response(i)
+                return web.json_response(_hide_attribution(i) if _blind_exercise() else i)
         return web.json_response({"error": f"incident {iid} not found"}, status=404)
     except Exception as e:
         return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
@@ -472,6 +509,7 @@ app.router.add_get('/api/report', incident_report)
 app.router.add_get('/api/incidents', incidents)
 app.router.add_get('/api/incident', incident_detail)
 app.router.add_get('/api/navigator-layer', navigator_layer)
+app.router.add_get('/api/exercise/active', exercise_active)
 app.router.add_get('/api/entity', entity)
 app.router.add_get('/api/entities/search', entity_search)
 app.router.add_get('/api/alert-entities', alert_entities)

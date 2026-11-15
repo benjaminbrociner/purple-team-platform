@@ -92,6 +92,21 @@
             if (!res.ok) throw new Error('API unreachable');
             const data = await res.json();
             $('api-status').textContent = 'Live (3s)';
+            let banner = document.getElementById('blind-banner');
+            if (data.blind_exercise) {
+                if (!banner) {
+                    banner = document.createElement('div'); banner.id = 'blind-banner';
+                    banner.className = 'fixed inset-0 z-40 bg-slate-900/80 flex items-center justify-center p-6';
+                    banner.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl max-w-lg p-6 text-center">
+                        <div class="text-4xl mb-2">🕵️</div><h2 class="text-xl font-black text-slate-900">Blind exercise in progress</h2>
+                        <p class="text-sm text-slate-600 mt-2">Validation results are hidden: they would list exactly which techniques just ran.
+                        Investigate with the SOC tools, then submit your findings on the Operations page.</p>
+                        <a href="operations.html" class="inline-block mt-4 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-bold">Go to Operations</a></div>`;
+                    document.body.appendChild(banner);
+                }
+                return;
+            }
+            if (banner) banner.remove();
             renderButtons(data.is_analyzing, !!(data.deploy || {}).running);
             renderScore(data.report || {}, data.history || []);
             renderSelfCheck((data.report || {}).self_check);

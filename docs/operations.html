@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Operations</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans p-5 min-h-screen">
+
+    <header class="flex flex-wrap gap-3 justify-between items-center mb-4 border-b border-slate-200 bg-white p-4 rounded-xl shadow-sm">
+        <div>
+            <h1 class="text-2xl font-black tracking-tight text-red-600">Operations</h1>
+            <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Multi-step attack scenarios · blind exercises you investigate and get scored on</p>
+        </div>
+        <nav class="flex items-center gap-4 text-xs font-semibold text-slate-600">
+            <a href="offensive.html" class="hover:text-red-600 hover:underline">Offensive HUD</a>
+            <a href="dashboard.html" class="hover:text-blue-600 hover:underline">Alert queue</a>
+            <a href="incidents.html" class="hover:text-blue-600 hover:underline">Incidents</a>
+            <a href="investigate.html" class="hover:text-blue-600 hover:underline">Investigate</a>
+            <a href="cases.html" class="hover:text-blue-600 hover:underline">Cases</a>
+        </nav>
+    </header>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        <section id="start" class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 h-fit">
+            <h2 class="text-sm font-bold text-slate-700 mb-3">Start an operation</h2>
+            <div class="flex gap-2 mb-3">
+                <label class="flex-1 cursor-pointer"><input type="radio" name="mode" value="open" class="peer hidden" checked>
+                    <div class="peer-checked:border-red-500 peer-checked:bg-red-50 border border-slate-200 rounded-lg p-2 text-center">
+                        <div class="text-lg">👁️</div><div class="text-xs font-bold">Open</div><div class="text-[11px] text-slate-500">watch each step get detected</div></div></label>
+                <label class="flex-1 cursor-pointer"><input type="radio" name="mode" value="blind" class="peer hidden">
+                    <div class="peer-checked:border-red-500 peer-checked:bg-red-50 border border-slate-200 rounded-lg p-2 text-center">
+                        <div class="text-lg">🕵️</div><div class="text-xs font-bold">Blind exercise</div><div class="text-[11px] text-slate-500">investigate, then get scored</div></div></label>
+            </div>
+            <div id="open-opts">
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Scenario</label>
+                <select id="scenario" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1.5 text-sm"></select>
+                <p id="scenario-desc" class="text-xs text-slate-500 mt-2"></p>
+                <ol id="scenario-steps" class="text-xs text-slate-600 mt-2 space-y-0.5 list-decimal list-inside"></ol>
+            </div>
+            <div id="blind-opts" class="hidden">
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Difficulty</label>
+                <select id="size" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1.5 text-sm">
+                    <option value="3">Easy: 3 steps</option><option value="5" selected>Medium: 5 steps</option><option value="7">Hard: 7 steps</option>
+                </select>
+                <label class="flex items-center gap-2 text-xs text-slate-600 mt-2 cursor-pointer">
+                    <input type="checkbox" id="noise" checked> Decoy admin noise between steps <span class="text-slate-400">(id, uname -r, ps…, same rules as real recon)</span></label>
+                <p class="text-[11px] text-slate-500 mt-2">A random scenario runs; what it did stays hidden. Simulation badges, attack-simulation
+                    cards and validation results are withheld until you answer.</p>
+            </div>
+            <label class="block text-xs font-semibold text-slate-600 mt-3 mb-1">Pause between steps</label>
+            <select id="delay" class="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1.5 text-sm">
+                <option value="2">2 s</option><option value="4" selected>4 s</option><option value="10">10 s</option><option value="30">30 s</option>
+            </select>
+            <button id="go" class="w-full mt-4 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-bold">Start</button>
+            <p class="text-[11px] text-slate-400 mt-2">Runs on localhost with the same commands as the Offensive HUD (each is logged as a simulation).</p>
+        </section>
+
+        <div class="lg:col-span-2 flex flex-col gap-3">
+            <section id="current" class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+                <div class="text-sm text-slate-400 text-center py-8">No operation selected. Start one, or open one from the history below.</div>
+            </section>
+            <section class="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+                <h2 class="text-sm font-bold text-slate-700 mb-2">History</h2>
+                <div id="history" class="text-sm"></div>
+            </section>
+        </div>
+    </div>
+
+<script>
+const OFF = 'http://127.0.0.1:8081';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = iso => { try { return new Date(iso).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}); } catch { return iso || '–'; } };
+let scenarios = [], catalog = [], currentId = null, pollTimer = null, detections = {};
+
+async function get(path){ const r = await fetch(OFF + path); const d = await r.json(); if (!r.ok) throw new Error(d.error || r.statusText); return d; }
+async function post(path, body){ const r = await fetch(OFF + path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  const d = await r.json(); if (!r.ok) throw new Error(d.error || r.statusText); return d; }
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+
+function showScenario(){
+  const s = scenarios.find(x => x.id === $('#scenario').value);
+  $('#scenario-desc').textContent = s ? s.description : 'A random scenario.';
+  $('#scenario-steps').innerHTML = s ? s.steps.map(t => `<li><span class="font-mono">${esc(t.technique_id)}</span> ${esc(t.name)} <span class="text-slate-400">(${esc(t.tactic)})</span></li>`).join('') : '';
+}
+document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => {
+  $('#open-opts').classList.toggle('hidden', mode() === 'blind'); $('#blind-opts').classList.toggle('hidden', mode() !== 'blind');
+}));
+$('#scenario').addEventListener('change', showScenario);
+$('#size').addEventListener('change', () => { $('#noise').checked = $('#size').value !== '3'; });
+
+$('#go').addEventListener('click', async () => {
+  const blind = mode() === 'blind';
+  try {
+    const op = await post('/api/operations', blind
+      ? {blind: true, scenario: 'random', size: Number($('#size').value), noise: $('#noise').checked, delay: Number($('#delay').value)}
+      : {blind: false, scenario: $('#scenario').value, delay: Number($('#delay').value)});
+    detections = {};
+    open(op.id);
+  } catch (e) { alert(e.message); }
+});
+
+async function open(id){
+  currentId = id; clearTimeout(pollTimer);
+  let op; try { op = await get(`/api/operation?id=${encodeURIComponent(id)}`); } catch (e) { $('#current').innerHTML = `<div class="text-red-500 text-sm">${esc(e.message)}</div>`; return; }
+  render(op);
+  loadHistory();
+  if (op.status === 'running') pollTimer = setTimeout(() => open(id), 2000);
+}
+
+function stepRow(s){
+  const det = detections[s.n];
+  const detCell = s.status !== 'done' ? '' : det === undefined ? '<span class="text-slate-400">checking…</span>'
+    : det.detected ? `<span class="text-emerald-700 font-semibold">✓ ${esc(det.rule_name || 'alert')} <span class="text-slate-400">(${det.delay_seconds}s)</span></span>`
+    : '<span class="text-red-600 font-semibold">✗ no alert yet</span>';
+  const st = {pending:'⏳ pending', running:'▶ running', done:'✓ ran', failed:'⚠ failed'}[s.status] || s.status;
+  return `<tr class="border-t border-slate-100"><td class="py-1.5 pr-2 text-xs text-slate-400">${s.n}</td>
+    <td class="py-1.5 pr-2"><span class="font-mono text-xs font-bold">${esc(s.technique_id || '')}</span> <span class="text-xs">${esc(catalogName(s.technique_id))}</span></td>
+    <td class="py-1.5 pr-2 text-xs">${st}${s.outcome ? ` <span class="text-slate-400">${esc(s.outcome)}</span>` : ''}</td>
+    <td class="py-1.5 text-xs">${detCell}</td></tr>`;
+}
+const catalogName = id => (catalog.find(t => t.id === id) || {}).name || '';
+
+async function checkDetections(op){
+  for (const s of op.steps) {
+    if (s.status !== 'done' || !s.executed_at || detections[s.n]?.detected) continue;
+    try { detections[s.n] = await get(`/api/detection?${new URLSearchParams({technique_id: s.technique_id, since: s.executed_at.replace('+00:00', 'Z')})}`); } catch {}
+  }
+}
+
+async function render(op){
+  const done = op.steps.filter(s => s.status === 'done' || s.status === 'failed').length;
+  const bar = `<div class="h-2 bg-slate-100 rounded-full overflow-hidden mt-2"><div class="h-full ${op.status === 'running' ? 'bg-red-500' : 'bg-slate-400'}" style="width:${100 * done / op.steps.length}%"></div></div>`;
+  const head = `<div class="flex flex-wrap items-center gap-2"><span class="font-mono text-xs font-bold text-slate-500">${esc(op.id)}</span>
+      <h2 class="text-lg font-black text-slate-900">${op.blind && !op.revealed ? '🕵️ Blind exercise' : esc(op.name)}</h2>
+      <span class="text-xs font-bold px-2 py-0.5 rounded ${op.status === 'running' ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-600'}">${esc(op.status)}</span>
+      <span class="text-xs text-slate-400 ml-auto">started ${esc(fmt(op.created_at))}</span></div>
+      <div class="text-xs text-slate-500 mt-1">${done}/${op.steps.length} steps${op.noise ? ' · with decoy noise' : ''}</div>${bar}`;
+  if (op.blind && !op.revealed) { $('#current').innerHTML = head + blindPanel(op); wireBlind(op); return; }
+  if (op.score) { $('#current').innerHTML = head + scorePanel(op); return; }
+  await checkDetections(op);
+  $('#current').innerHTML = head + `<table class="w-full mt-3"><tbody>${op.steps.map(stepRow).join('')}</tbody></table>
+     ${op.status !== 'running' ? `<p class="text-xs text-slate-500 mt-3">Every step ran. Sensors can take a few seconds; reopen this operation to re-check.
+       It should appear as one incident on the <a class="text-blue-600 underline" href="incidents.html">Incidents</a> page.</p>` : ''}`;
+  if (op.status !== 'running' && op.steps.some(s => s.status === 'done' && !detections[s.n]?.detected))
+    pollTimer = setTimeout(() => open(op.id), 4000);
+}
+
+function blindPanel(op){
+  if (op.status === 'running') return `<p class="text-sm text-slate-600 mt-3">The attack is running. Give it a moment, then start investigating:
+    the <a class="text-blue-600 underline" href="dashboard.html" target="_blank">alert queue</a>,
+    <a class="text-blue-600 underline" href="incidents.html" target="_blank">incidents</a> and
+    <a class="text-blue-600 underline" href="investigate.html" target="_blank">investigate</a>. Open a case to keep notes.</p>`;
+  const groups = {};
+  catalog.forEach(t => (groups[t.tactic] = groups[t.tactic] || []).push(t));
+  return `<div class="mt-3 text-sm text-slate-600">All steps ran. Investigate in the
+      <a class="text-blue-600 underline" href="incidents.html" target="_blank">incidents</a>,
+      <a class="text-blue-600 underline" href="investigate.html" target="_blank">investigate</a> and
+      <a class="text-blue-600 underline" href="cases.html" target="_blank">cases</a> views (new tabs), then tick every technique you believe the attacker used.
+      Some alerts may be decoys; some steps may have raised no alert at all.</div>
+    <input id="tq" type="search" placeholder="Filter techniques…" class="w-full mt-3 bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-sm">
+    <div id="picker" class="mt-2 max-h-96 overflow-y-auto border border-slate-200 rounded-lg p-2 grid grid-cols-1 md:grid-cols-2 gap-x-4">
+      ${Object.entries(groups).map(([tac, ts]) => `<div class="mb-2"><div class="text-[10px] font-bold uppercase text-slate-400">${esc(tac)}</div>
+        ${ts.map(t => `<label class="flex items-start gap-1.5 text-xs py-0.5 cursor-pointer" data-hay="${esc((t.id + ' ' + t.name + ' ' + tac).toLowerCase())}">
+          <input type="checkbox" value="${esc(t.id)}" class="mt-0.5 accent-red-600"><span><span class="font-mono font-semibold">${esc(t.id)}</span> ${esc(t.name)}</span></label>`).join('')}</div>`).join('')}
+    </div>
+    <div class="flex flex-wrap items-center gap-2 mt-3">
+      <span id="picked" class="text-xs text-slate-500">0 selected</span>
+      <button id="submit" class="ml-auto px-4 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-bold">Submit findings</button>
+      <button id="giveup" class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-600 hover:border-slate-500">Give up and reveal</button>
+    </div>`;
+}
+
+function wireBlind(op){
+  if (op.status === 'running') { pollTimer = setTimeout(() => open(op.id), 2000); return; }
+  const picked = () => [...document.querySelectorAll('#picker input:checked')].map(c => c.value);
+  $('#picker').addEventListener('change', () => $('#picked').textContent = `${picked().length} selected`);
+  $('#tq').addEventListener('input', e => { const q = e.target.value.toLowerCase();
+    document.querySelectorAll('#picker [data-hay]').forEach(l => l.classList.toggle('hidden', !!q && !l.dataset.hay.includes(q))); });
+  $('#submit').addEventListener('click', async () => {
+    const ts = picked();
+    if (!ts.length && !confirm('Submit with no techniques? That scores zero.')) return;
+    try { render(await post('/api/operation/answer', {id: op.id, techniques: ts})); loadHistory(); } catch (e) { alert(e.message); }
+  });
+  $('#giveup').addEventListener('click', async () => {
+    if (!confirm('Reveal the answer without submitting?')) return;
+    try { render(await post('/api/operation/reveal', {id: op.id})); loadHistory(); } catch (e) { alert(e.message); }
+  });
+}
+
+function scorePanel(op){
+  const sc = op.score, pct = x => Math.round(100 * x);
+  const tile = (label, v, cls) => `<div class="flex-1 min-w-[6rem] border border-slate-200 rounded-lg p-2 text-center"><div class="text-[10px] font-bold uppercase text-slate-400">${label}</div><div class="text-2xl font-black ${cls}">${v}</div></div>`;
+  const rows = sc.steps.map(s => `<tr class="border-t border-slate-100 align-top">
+      <td class="py-1.5 pr-2 text-xs text-slate-400">${s.n}</td>
+      <td class="py-1.5 pr-2 text-xs"><span class="font-mono font-bold">${esc(s.technique_id)}</span> ${esc(s.name)}<div class="text-slate-400">${esc(s.tactic)} · <span class="font-mono">${esc((s.command || '').slice(0, 70))}</span></div></td>
+      <td class="py-1.5 pr-2 text-xs">${s.detection.detected ? `<span class="text-emerald-700">✓ ${esc(s.detection.rule_name || 'alert')}</span>` : '<span class="text-red-600">✗ no alert</span>'}</td>
+      <td class="py-1.5 pr-2 text-xs">${s.found_by_you ? '<span class="text-emerald-700 font-bold">✓ found</span>' : '<span class="text-red-600 font-bold">✗ missed</span>'}</td>
+      <td class="py-1.5 text-xs text-slate-600">${esc(s.lesson)}</td></tr>`).join('');
+  const answered = op.answer !== null && op.answer !== undefined;
+  return `<div class="mt-3"><div class="text-sm font-bold text-slate-700">${esc(op.name)}${answered ? '' : ' <span class="text-xs font-normal text-slate-500">(revealed without an answer)</span>'}</div>
+      <div class="flex flex-wrap gap-2 mt-2">${tile('Found (recall)', pct(sc.recall) + '%', 'text-slate-900')}${tile('Correct (precision)', answered ? pct(sc.precision) + '%' : '–', 'text-slate-900')}
+        ${tile('F1 score', answered ? pct(sc.f1) : '–', 'text-red-600')}${tile('Time', sc.minutes_taken + ' min', 'text-slate-900')}</div>
+      <table class="w-full mt-3"><thead><tr class="text-[10px] uppercase text-slate-400 text-left"><th>#</th><th>What the attacker did</th><th>Sensors</th><th>You</th><th>Lesson</th></tr></thead><tbody>${rows}</tbody></table>
+      ${sc.wrong.length ? `<p class="text-xs mt-3"><b class="text-red-600">Not part of the attack:</b> ${sc.wrong.map(esc).join(', ')}${op.noise ? ' (some alerts were decoys)' : ''}</p>` : ''}
+      ${op.noise_runs?.length ? `<p class="text-xs text-slate-500 mt-1"><b>Decoys that ran:</b> ${op.noise_runs.map(n => `<span class="font-mono">${esc(n.command)}</span>`).join(', ')}</p>` : ''}</div>`;
+}
+
+async function loadHistory(){
+  try {
+    const d = await get('/api/operations');
+    $('#history').innerHTML = d.operations.length ? `<table class="w-full"><tbody>${d.operations.map(o => `
+      <tr class="border-t border-slate-100 hover:bg-slate-50 cursor-pointer ${o.id === currentId ? 'bg-red-50' : ''}" data-op="${esc(o.id)}">
+        <td class="py-1.5 pr-2 font-mono text-xs">${esc(o.id)}</td>
+        <td class="py-1.5 pr-2 text-xs">${o.blind ? '🕵️ ' : '👁️ '}${esc(o.blind && !o.revealed ? 'Blind exercise' : o.name)}</td>
+        <td class="py-1.5 pr-2 text-xs text-slate-500">${o.steps.length} steps · ${esc(o.status)}</td>
+        <td class="py-1.5 pr-2 text-xs">${o.score && o.answer ? `F1 <b>${Math.round(100 * o.score.f1)}</b> · found ${o.score.found.length}/${o.score.found.length + o.score.missed.length}` : o.blind && !o.revealed ? '<span class="text-amber-700 font-semibold">awaiting your answer</span>' : ''}</td>
+        <td class="py-1.5 text-xs text-slate-400">${esc(fmt(o.created_at))}</td></tr>`).join('')}</tbody></table>`
+      : '<div class="text-xs text-slate-400">No operations yet.</div>';
+    document.querySelectorAll('[data-op]').forEach(r => r.addEventListener('click', () => { detections = {}; open(r.dataset.op); }));
+  } catch { $('#history').innerHTML = '<div class="text-xs text-red-500">Offensive API (:8081) unreachable.</div>'; }
+}
+
+(async () => {
+  try {
+    [scenarios, catalog] = await Promise.all([get('/api/scenarios').then(d => d.scenarios), get('/api/techniques').then(d => d.techniques)]);
+    $('#scenario').innerHTML = scenarios.map(s => `<option value="${esc(s.id)}">${esc(s.name)} (${s.steps.length} steps)</option>`).join('');
+    showScenario();
+  } catch { $('#current').innerHTML = '<div class="text-sm text-red-500">Offensive API (:8081) unreachable.</div>'; }
+  await loadHistory();
+  const pending = document.querySelector('[data-op]');
+  const id = new URLSearchParams(location.search).get('id');
+  if (id) open(id);
+})();
+</script>
+</body>
+</html>

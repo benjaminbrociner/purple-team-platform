@@ -498,6 +498,20 @@
                     <span>${PIVOT_ICON[e.type] || '•'}</span><span class="truncate">${esc(e.value)}</span></a>`).join('');
         } catch { /* validation API down: no pivots, the drawer still works */ }
     }
+    // During a blind exercise the "Attack simulation executed (Txxxx)" cards would give the
+    // answer away, so they are hidden and the toggle is locked until it's revealed.
+    async function checkBlindExercise() {
+        try {
+            const d = await (await fetch('http://127.0.0.1:8082/api/exercise/active')).json();
+            const cb = $('f-sim'), was = cb.disabled;
+            cb.disabled = !!d.active;
+            cb.parentElement.title = d.active ? 'Hidden during the blind exercise (Operations page)' : '';
+            if (d.active && cb.checked) { cb.checked = false; render(); }
+            else if (!d.active && was) { cb.checked = true; render(); }
+        } catch { /* validation API down: leave the toggle alone */ }
+    }
+    checkBlindExercise(); setInterval(checkBlindExercise, 15000);
+
     function openDeepLink() {
         const id = new URLSearchParams(location.search).get('alert');
         if (!id) return;

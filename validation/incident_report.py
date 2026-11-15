@@ -74,7 +74,7 @@ def find_execution(technique_id: str, before_iso: str):
     return best
 
 
-def build(key: str) -> str:
+def build(key: str, include_execution: bool = True) -> str:
     try:
         from offensive.command_generator import CATALOG
     except Exception:
@@ -92,7 +92,7 @@ def build(key: str) -> str:
     info = CATALOG.get(tech_id) or CATALOG.get(tech_id.split(".")[0], {})
     lvl = rule.get("level", alert["severity"])
     ago = severity(lvl) if str(lvl).isdigit() else (alert["severity"] or "unknown").title()
-    execu = find_execution(tech_id, alert["received_at"])
+    execu = find_execution(tech_id, alert["received_at"]) if include_execution else None
 
     au = inner.get("data", {}).get("audit", {})
     ev = []
