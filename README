@@ -3,14 +3,20 @@ PURPLE TEAM PLATFORM
 
 A single-host purple team lab: simulate an ATT&CK technique on this PC, watch the
 sensors (Wazuh, Suricata, Zeek) catch it or not, get AI triage of every alert, and
-measure detection gaps.
+measure detection gaps. Alerts are correlated into incidents (attack sessions) that you
+triage as a whole, and the platform's own simulations are closed by provenance, not by
+signature.
 
 All services listen on 127.0.0.1 only.
+
+  In numbers: 50 ATT&CK techniques across all 15 tactics, 65 hand-written Wazuh rules,
+  8 custom Suricata rules, 19 evidence-scoped suppressions, 119 offline tests.
 
 
 DASHBOARDS
 ----------
   SOC dashboard (live alerts + AI triage)   http://127.0.0.1:8080/dashboard.html
+  Incidents (correlated attack sessions)    http://127.0.0.1:8080/incidents.html
   Offensive HUD (kill-chain board, 50 techniques, all 15 tactics)  http://127.0.0.1:8080/offensive.html
   Validation HUD (detection gaps + rules)   http://127.0.0.1:8080/validation.html
   ATT&CK coverage map (whole matrix)       http://127.0.0.1:8080/attack-map.html
@@ -40,42 +46,58 @@ DATA FLOW
   Sensors -> defensive/connectors.py -> suppression list -> SQLite (data/defensive/platform.db)
           -> WebSocket 8765 -> dashboard.html
           -> AI triage via LM Studio (skipped for suppressed alerts and simulations)
+          -> defensive/correlation.py groups stored alerts into incidents -> incidents.html
+             (via the validation API on 8082; triage writes go back over WebSocket 8765)
 
   Sensor inputs:
     auditd     every program start by your user (key audit-wazuh-c) -> Wazuh agent -> manager
-    Suricata   /var/log/suricata/eve.json        alerts + DNS/flow metadata
+    Suricata   /var/log/suricata/eve.json        alerts + DNS/flow metadata (ET rules +
+               rules/suricata/local.rules; these watch the real NIC, so network techniques
+               fire against a LAN target, not 127.0.0.1)
     Zeek       /opt/zeek/logs/current/{dns,conn}.log   network metadata panel only
     Wazuh      read straight from the manager container (docker exec ... tail -F alerts.json)
     Test feed  data/wazuh_logs/alerts.json       append Wazuh-format JSON to inject a test alert
-    Offensive  data/offensive/execution_log.json shown as "Simulation" cards, never as detections
+    Offensive  data/offensive/execution_log.json shown as "Simulation" cards, never as detections;
+               also the provenance record that auto-triage uses to prove a detection was ours
 
 
 DETECTION CONTENT (all versioned in this folder)
 ------------------------------------------------
   docs/attack_matrix.json       MITRE ATT&CK Enterprise matrix (from github.com/mitre/cti) for the coverage map
-  offensive/command_generator.py  the 21-technique catalog (id, command, telemetry, expected detection)
+  offensive/command_generator.py  the 50-technique catalog (id, command, telemetry, expected detection)
   scripts/build_attack_matrix.py  rebuild docs/attack_matrix.json from a fresh MITRE STIX download
   rules/wazuh/local_rules.xml   hand-written Wazuh rules (MITRE-tagged) + Wazuh-side tuning
   rules/wazuh/adopted_rules.xml AI drafts deployed from the Validation HUD (tested before deploy)
+  rules/suricata/local.rules    custom Suricata rules (scan, traversal, brute force, DNS tunnelling...)
+                                deploy: sudo bash scripts/deploy_suricata_rules.sh (validates + live reload)
   rules/suppressions.yml        platform suppressions (evidence kept, hidden + no AI triage)
   scripts/wazuh_rules.py        test | deploy | rootcheck
       test       replays every technique payload, attack variants and normal commands
                  through Wazuh's own engine (API logtest)
       deploy     XML check -> upload -> test -> restart manager; rolls back if anything fails
       rootcheck  runs a real rootcheck scan (rootcheck tuning can't be replayed by logtest)
-  .venv/bin/python -m defensive.suppression   impact of the suppression list on stored alerts
+  .venv/bin/python -m defensive.suppression [--propose]   impact of the suppression list /
+                                suggest new entries (flags MITRE-tagged clusters as real detections)
+  .venv/bin/python -m defensive.correlation     incidents in the terminal
+  .venv/bin/python -m validation.auto_triage [--apply]   close detections proven to be simulations
+  .venv/bin/python -m validation.incident_report <technique|alert id>   SOC write-up (Markdown)
 
 
 AUDITD CAPTURE NOTES
 -------------------
   Detection needs auditd to CAPTURE the execve, then Wazuh to match it. Two host-level gaps the
-  Validation HUD labels "telemetry gap, not a rule gap" (the rule fires in Wazuh, the event never
-  arrived):
+  Validation HUD labelled "telemetry gap, not a rule gap" (both fixed 2026-11-15; T1078 and
+  T1570 are now detected live):
     - setuid binaries (su, sudo): the offensive engine runs as a systemd service with no login UID,
       and the audit rule for root execs requires auid>=1000. Fixed by the path-based rules added to
       scripts/setup_host_telemetry.sh (re-run it with sudo).
     - heavy bursts can overflow the audit backlog (default 8192); the setup script now sets -b 32768.
   Re-run: sudo bash scripts/setup_host_telemetry.sh   then re-run the attacks.
+
+  Rule tests vs reality: real execve events carry PATH records, and some built-in Wazuh rules
+  key on them (92603 claimed every scp as T1021.004 while the PATH-less test events let our
+  T1570 rule win). The test events now mirror real auditd; if logtest and a live alert ever
+  disagree on the rule id, make the local rule a child of the built-in that won.
 
 ATTACK TARGETS (Offensive HUD)
 ------------------------------
@@ -99,6 +121,12 @@ PURPLE TEAM LOOP
      "Denied as expected" = a non-root attempt that fails on purpose (still detectable).
   2. SOC dashboard: alerts are grouped; click one for evidence, AI verdict and triage.
      Set a status (New / Investigating / True positive / False positive / Closed) with notes.
+     "Incident report" writes a SOC-style Markdown report from the stored evidence.
+  2b. Incidents page: the same alerts grouped by actor + time (a new incident after 10 quiet
+     minutes; adjustable), shown as an ATT&CK kill chain. Expand one to triage all of its alerts
+     at once. "Auto-close simulations" closes only detections PROVEN to be your own runs: the
+     offensive engine executed the same technique <=60s before, and (on this host) the command
+     had no login session. Your own shell/editor activity and anything already triaged stay open.
   3. Validation HUD: "Run Gap Analysis".
        DETECTED = a Wazuh/Suricata alert with the same MITRE ID within 10 minutes of the LATEST run.
        Every miss is diagnosed by replaying its telemetry through the live Wazuh rules:
@@ -126,6 +154,20 @@ PURPLE TEAM LOOP
   T1049 (ss -tan) is kept undetected by default.
 
 
+NOISE TUNING
+------------
+  The queue started at ~2400 visible alerts, nearly all benign host/editor background.
+  The workflow that took it to a few hundred real detections without hiding any attack:
+    1. python -m defensive.suppression --propose   clusters what's still visible
+    2. find the cause: for auditd alerts, walk the ppid chain in /var/log/audit/audit.log
+       (you are in the adm group) to the program that launched it
+    3. add an entry scoped to the FULL exact command line (aN: '^$' = "no more arguments")
+       with the evidence in `reason`; never suppress what you can't explain
+    4. .venv/bin/python -m pytest tests/test_suppression_safety.py
+       checks every catalog command line against every entry: validation ignores suppressed
+       alerts, so an over-broad entry would silently lower coverage
+
+
 QUICK CHECKS
 ------------
   Inject a test alert (should appear on the SOC dashboard within ~2s):
@@ -137,7 +179,8 @@ QUICK CHECKS
 
   Is auditd feeding Wazuh?   sudo ausearch -k audit-wazuh-c -ts recent | tail
   Is the LLM up?             curl -s http://127.0.0.1:1234/v1/models
-  Tests:                     .venv/bin/python -m pytest -q && .venv/bin/python scripts/wazuh_rules.py test
+  Tests:                     .venv/bin/python -m pytest -q        (119 offline tests)
+                             .venv/bin/python scripts/wazuh_rules.py test   (176 cases in live Wazuh)
 
 
 CONFIG
@@ -150,7 +193,7 @@ CONFIG
   Wazuh credentials: wazuh-docker/single-node/WAZUH_CREDENTIALS.txt (all Wazuh ports are 127.0.0.1-only)
   Rule-drafting model: env RULE_AI_MODEL (default: the triage model). LM Studio's "only keep
   last JIT loaded model" setting unloads a second model whenever an alert is triaged.
-  First-time host setup (Suricata, Zeek, Wazuh, systemd units): COMMANDS_TO_START.
-  Step 4's "telemetry bridge" (nohup docker exec ... > alerts.json) is no longer needed.
+  First-time host setup and daily health check (Suricata, Zeek, Wazuh + agent, systemd
+  units, LM Studio): COMMANDS_TO_START.
 
   Unused experiments from earlier versions are in _archive/ (safe to delete once you're sure).
