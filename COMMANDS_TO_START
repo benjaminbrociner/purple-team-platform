@@ -92,6 +92,16 @@ HUD to bind to localhost. Safe to re-run.
     echo "vm.max_map_count=262144" | sudo tee -a /etc/sysctl.conf
     sudo sysctl -p
 
+    # Get the Wazuh Docker stack. It is NOT in this repo (it is git-ignored because
+    # its config holds your Wazuh passwords). This platform was built on v4.7.4:
+    git clone --branch v4.7.4 --depth 1 https://github.com/wazuh/wazuh-docker.git \
+        ~/purple-team-platform/wazuh-docker
+    # Before first boot, change the default passwords. On the reference install
+    # these files were edited: single-node/docker-compose.yml,
+    # single-node/config/wazuh_indexer/internal_users.yml and
+    # single-node/config/wazuh_dashboard/wazuh.yml. Keep the logins in
+    # single-node/WAZUH_CREDENTIALS.txt (chmod 600).
+
     # Boot the stack:
     cd ~/purple-team-platform/wazuh-docker/single-node
     docker compose -f generate-indexer-certs.yml run --rm generator
@@ -159,56 +169,59 @@ Triage still runs without it — alerts just won't get an AI second opinion.
 -------------------------------------------------------------------------------
  A7. Install the platform services (systemd)
 -------------------------------------------------------------------------------
-Four user services run the backends. Create them once (replace "analyst" with your
-username if different):
+Four user services run the backends. Create them once. Run these from the same
+shell; the two variables below fill in your username and install path:
 
-    sudo tee /etc/systemd/system/purple-defensive.service >/dev/null <<'EOF'
+    PTP_USER=$(whoami)
+    PTP_DIR=$HOME/purple-team-platform
+
+    sudo tee /etc/systemd/system/purple-defensive.service >/dev/null <<EOF
     [Unit]
     Description=Purple Team Platform - Defensive WebSocket & Triage Server
     After=network.target docker.service
     [Service]
-    User=analyst
-    WorkingDirectory=/home/analyst/purple-team-platform
-    ExecStart=/home/analyst/purple-team-platform/.venv/bin/python -m defensive.server
+    User=$PTP_USER
+    WorkingDirectory=$PTP_DIR
+    ExecStart=$PTP_DIR/.venv/bin/python -m defensive.server
     Restart=always
     [Install]
     WantedBy=multi-user.target
     EOF
 
-    sudo tee /etc/systemd/system/purple-offensive.service >/dev/null <<'EOF'
+    sudo tee /etc/systemd/system/purple-offensive.service >/dev/null <<EOF
     [Unit]
     Description=Purple Team Platform - Offensive API Server
     After=network.target
     [Service]
-    User=analyst
-    WorkingDirectory=/home/analyst/purple-team-platform
-    ExecStart=/home/analyst/purple-team-platform/.venv/bin/python -m offensive.api
+    User=$PTP_USER
+    WorkingDirectory=$PTP_DIR
+    ExecStart=$PTP_DIR/.venv/bin/python -m offensive.api
     Restart=always
     [Install]
     WantedBy=multi-user.target
     EOF
 
-    sudo tee /etc/systemd/system/purple-validation.service >/dev/null <<'EOF'
+    sudo tee /etc/systemd/system/purple-validation.service >/dev/null <<EOF
     [Unit]
     Description=Purple Team Platform - Validation API
     After=network.target
     [Service]
-    User=analyst
-    WorkingDirectory=/home/analyst/purple-team-platform
-    ExecStart=/home/analyst/purple-team-platform/.venv/bin/python -m validation.api
+    User=$PTP_USER
+    WorkingDirectory=$PTP_DIR
+    ExecStart=$PTP_DIR/.venv/bin/python -m validation.api
     Restart=always
     [Install]
     WantedBy=multi-user.target
     EOF
 
-    sudo tee /etc/systemd/system/purple-hud.service >/dev/null <<'EOF'
+    sudo tee /etc/systemd/system/purple-hud.service >/dev/null <<EOF
     [Unit]
     Description=Purple Team Platform - SOC HUD Web Interface
     After=network.target
     [Service]
-    User=analyst
-    WorkingDirectory=/home/analyst/purple-team-platform
-    ExecStart=/home/analyst/purple-team-platform/.venv/bin/python -m http.server 8080 --bind 127.0.0.1 --directory docs
+    User=$PTP_USER
+    WorkingDirectory=$PTP_DIR
+    ExecStart=$PTP_DIR/.venv/bin/python -m http.server 8080 --bind 127.0.0.1 --directory docs
     Restart=always
     [Install]
     WantedBy=multi-user.target

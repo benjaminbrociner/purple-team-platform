@@ -10,7 +10,7 @@ signature.
 All services listen on 127.0.0.1 only.
 
   In numbers: 50 ATT&CK techniques across all 15 tactics, 65 hand-written Wazuh rules,
-  8 custom Suricata rules, 19 evidence-scoped suppressions, 229 offline tests.
+  8 custom Suricata rules, 19 evidence-scoped suppressions, 271 offline tests.
   Validation: 49/49 techniques detected on this host, mean time to detect 1.1s.
 
 
@@ -190,7 +190,7 @@ QUICK CHECKS
 
   Is auditd feeding Wazuh?   sudo ausearch -k audit-wazuh-c -ts recent | tail
   Is the LLM up?             curl -s http://127.0.0.1:1234/v1/models
-  Tests:                     .venv/bin/python -m pytest -q        (229 offline tests)
+  Tests:                     .venv/bin/python -m pytest -q        (271 offline tests)
                              .venv/bin/python scripts/wazuh_rules.py test   (176 cases in live Wazuh)
 
 
