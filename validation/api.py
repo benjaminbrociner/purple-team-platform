@@ -1,12 +1,20 @@
+"""Validation API (http://127.0.0.1:8082): gap analysis, rule adoption, incidents, entities, cases.
+
+Every request needs the per-install API token (common/auth.py, checked in common/web.py).
+"""
+
 import asyncio
-import os
 import json
+import os
 import shutil
 from datetime import datetime, timezone
+
 import aiohttp
 from aiohttp import web
+
+from common.auth import load_or_create_token, token_path
 from common.config import AI_MODEL, AI_BASE_URL
-from common.web import BIND_HOST, cors_and_json_guard
+from common.web import BIND_HOST, cors_and_json_guard, json_body
 
 REPORT_PATH = "data/validation/gap_report.json"
 RULES_DIR = "rules/drafts"
@@ -153,7 +161,7 @@ async def reset_data(request):
 
 
 async def analyze_rule(request):
-    data = await request.json()
+    data = await json_body(request)
     prompt = (
         "You are a Senior Detection Engineer.\n"
         f"Review the following detection rule:\n{data.get('rule_content', '')}\n\n"
@@ -171,7 +179,6 @@ async def analyze_rule(request):
         return web.json_response({"analysis": f"AI engine offline or failed: {type(e).__name__}: {e}"})
 
 
-app = web.Application(middlewares=[cors_and_json_guard])
 # ------------------------------------------------------------------ rule adoption
 
 def _draft_technique(filename: str):
@@ -212,7 +219,7 @@ async def adopt_rule(request):
     busy = _busy_response()
     if busy:
         return busy
-    filename = os.path.basename(str((await request.json()).get("filename", "")))
+    filename = os.path.basename(str((await json_body(request)).get("filename", "")))
     path = os.path.join(RULES_DIR, filename)
     if not filename.endswith("_auto_wazuh.xml") or not os.path.isfile(path):
         return web.json_response({"status": "error", "message": "Unknown Wazuh draft."}, status=400)
@@ -272,7 +279,7 @@ async def remove_rule(request):
     busy = _busy_response()
     if busy:
         return busy
-    tech = str((await request.json()).get("technique", ""))
+    tech = str((await json_body(request)).get("technique", ""))
     from validation.wazuh_deploy import adopted_techniques
     if tech not in adopted_techniques():
         return web.json_response({"status": "error", "message": f"No adopted rule for {tech}."}, status=400)
@@ -290,7 +297,7 @@ async def set_decision(request):
     """{"technique": "T1049", "decision": "keep_undetected" | "decide_again", "reason": "..."}"""
     from validation import decisions
     from validation.runner import catalog
-    body = await request.json()
+    body = await json_body(request)
     tech, decision = str(body.get("technique", "")), body.get("decision")
     if tech not in catalog():
         return web.json_response({"status": "error", "message": f"Unknown technique {tech!r}."}, status=400)
@@ -312,11 +319,11 @@ async def redraft(request):
     if busy:
         return busy
     from validation.runner import catalog, draft_base
-    tech = str((await request.json()).get("technique", ""))
+    tech = str((await json_body(request)).get("technique", ""))
     if tech not in catalog():
         return web.json_response({"status": "error", "message": f"Unknown technique {tech!r}."}, status=400)
     base = os.path.basename(draft_base(tech))
-    for name in os.listdir(RULES_DIR):
+    for name in (os.listdir(RULES_DIR) if os.path.isdir(RULES_DIR) else []):
         if (name.startswith(base + ".") or name.startswith(base + "_")) and os.path.isfile(os.path.join(RULES_DIR, name)):
             os.remove(os.path.join(RULES_DIR, name))
     await start_analysis(("--only", tech), {"RULE_TEMPERATURE": "0.7"})
@@ -423,7 +430,7 @@ async def cases_list(request):
 
 async def case_create(request):
     from defensive.cases import create_from_incidents
-    body = await request.json()
+    body = await json_body(request)
     ids = [str(x) for x in (body.get("incident_ids") or [])][:500]
     if not ids:
         return web.json_response({"error": "incident_ids required"}, status=400)
@@ -445,26 +452,26 @@ async def case_get(request):
 
 async def case_update(request):
     from defensive.cases import update
-    b = await request.json()
+    b = await json_body(request)
     fields = {k: b[k] for k in ("title", "status", "severity", "verdict", "summary") if k in b}
     return await _case_call(update, str(b.get("id", "")), **fields)
 
 
 async def case_note(request):
     from defensive.cases import add_note
-    b = await request.json()
+    b = await json_body(request)
     return await _case_call(add_note, str(b.get("id", "")), str(b.get("text", "")))
 
 
 async def case_task(request):
     from defensive.cases import set_task
-    b = await request.json()
+    b = await json_body(request)
     return await _case_call(set_task, str(b.get("id", "")), _int(b.get("task_id"), -1, -1, 10**6), bool(b.get("done")))
 
 
 async def case_observable(request):
     from defensive.cases import set_observable
-    b = await request.json()
+    b = await json_body(request)
     return await _case_call(set_observable, str(b.get("id", "")), str(b.get("type", "")), str(b.get("value", "")),
                             bool(b.get("ioc")), b.get("note"))
 
@@ -496,6 +503,7 @@ async def preflight(request):
     return web.Response()  # headers added by cors_and_json_guard
 
 
+app = web.Application(middlewares=[cors_and_json_guard])
 app.router.add_route('OPTIONS', '/{tail:.*}', preflight)
 app.router.add_get('/api/data', get_dashboard_data)
 app.router.add_post('/api/run', trigger_run)
@@ -523,4 +531,6 @@ app.router.add_post('/api/case/observable', case_observable)
 app.router.add_get('/api/case/report', case_report)
 
 if __name__ == '__main__':
+    load_or_create_token()
+    print(f"API token: {token_path()} (the HUD asks for it once)")
     web.run_app(app, host=BIND_HOST, port=8082)

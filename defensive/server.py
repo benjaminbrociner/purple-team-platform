@@ -9,20 +9,25 @@ Server -> dashboard messages:
 
 Dashboard -> server messages:
   TRIAGE_UPDATE     {"alert_ids": [...], "status": "...", "notes": "..."}
+
+Clients connect with the per-install API token: ws://127.0.0.1:8765/?token=<token>
+(common/auth.py). Browsers can't set headers on a WebSocket, hence the query string.
 """
 
 import asyncio
 import json
 import logging
+from http import HTTPStatus
+from urllib.parse import parse_qs, urlsplit
 
 import websockets
 
 from common.ai_client import AIClient
+from common.auth import load_or_create_token, token_matches, token_path
 from defensive.buffer import AlertBuffer, TRIAGE_STATUSES
 from defensive.connectors import tail_json_log, tail_host_events, tail_wazuh_container, suppressor
 from defensive.enrichment_pipeline import EnrichmentPipeline
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 HOST, PORT = "127.0.0.1", 8765
@@ -34,7 +39,28 @@ MAX_BULK = 1000
 
 connected_clients = set()
 pipeline = None
-alert_buffer = AlertBuffer()
+alert_buffer = None     # AlertBuffer, created in main()
+api_token = None
+
+
+def check_token(connection, request):
+    """websockets process_request hook: refuse the handshake without the API token."""
+    supplied = (parse_qs(urlsplit(request.path).query).get("token") or [""])[0]
+    if not token_matches(supplied, api_token):
+        return connection.respond(HTTPStatus.UNAUTHORIZED, "Missing or wrong API token\n")
+    return None
+
+
+def parse_triage_update(msg: dict):
+    """(alert_ids, status, notes) from a TRIAGE_UPDATE, or None if it's malformed."""
+    status = msg.get("status")
+    alert_ids = msg.get("alert_ids")
+    if alert_ids is None and msg.get("alert_id") is not None:
+        alert_ids = [msg["alert_id"]]
+    if (status not in TRIAGE_STATUSES or not isinstance(alert_ids, list) or not alert_ids
+            or len(alert_ids) > MAX_BULK or not all(isinstance(a, (str, int)) for a in alert_ids)):
+        return None
+    return [str(a) for a in alert_ids], status, str(msg.get("notes") or "")[:MAX_NOTES]
 
 
 async def send_all(message: dict):
@@ -47,17 +73,16 @@ async def send_all(message: dict):
 
 
 async def handle_triage(websocket, msg: dict):
-    status = msg.get("status")
-    notes = str(msg.get("notes") or "")[:MAX_NOTES]
-    alert_ids = msg.get("alert_ids") or ([msg["alert_id"]] if msg.get("alert_id") else [])
-    if status not in TRIAGE_STATUSES or not alert_ids or len(alert_ids) > MAX_BULK:
+    parsed = parse_triage_update(msg)
+    if parsed is None:
         await websocket.send(json.dumps({"type": "ERROR", "message": "Invalid TRIAGE_UPDATE"}))
         return
+    alert_ids, status, notes = parsed
     updated = []
     bulk = len(alert_ids) > 1
     for alert_id in alert_ids:
         try:
-            updated.append(alert_buffer.update_triage(str(alert_id), status, notes, keep_existing_notes=bulk))
+            updated.append(alert_buffer.update_triage(alert_id, status, notes, keep_existing_notes=bulk))
         except KeyError:
             continue
     for u in updated:
@@ -88,7 +113,7 @@ async def handler(websocket):
                 msg = json.loads(raw)
             except (json.JSONDecodeError, TypeError):
                 continue
-            if msg.get("type") == "TRIAGE_UPDATE":
+            if isinstance(msg, dict) and msg.get("type") == "TRIAGE_UPDATE":
                 await handle_triage(websocket, msg)
     except websockets.exceptions.ConnectionClosed:
         pass
@@ -125,9 +150,12 @@ async def retention_worker():
 
 
 async def main():
-    global pipeline
+    global pipeline, alert_buffer, api_token
 
-    pipeline = EnrichmentPipeline(ai_client=AIClient(), telemetry=None, websocket_clients=connected_clients)
+    api_token = load_or_create_token()
+    logger.info(f"API token: {token_path()} (the HUD asks for it once)")
+    alert_buffer = AlertBuffer()
+    pipeline = EnrichmentPipeline(ai_client=AIClient(), websocket_clients=connected_clients)
     pipeline.buffer = alert_buffer
 
     # Alerts that were waiting for AI triage when the server last stopped
@@ -161,9 +189,11 @@ async def main():
     asyncio.create_task(retention_worker())
 
     logger.info(f"Starting Defensive Server on ws://{HOST}:{PORT}")
-    async with websockets.serve(handler, HOST, PORT, origins=ALLOWED_ORIGINS, max_size=2**20):
+    async with websockets.serve(handler, HOST, PORT, origins=ALLOWED_ORIGINS, max_size=2**20,
+                                process_request=check_token):
         await asyncio.Future()
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     asyncio.run(main())

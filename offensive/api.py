@@ -19,7 +19,8 @@ from datetime import datetime, timedelta, timezone
 
 from aiohttp import web
 
-from common.web import BIND_HOST, cors_and_json_guard
+from common.auth import load_or_create_token, token_path
+from common.web import BIND_HOST, cors_and_json_guard, json_body
 from offensive import targets as targets_mod
 from offensive.command_generator import CATALOG, OffensiveCommandGenerator, TECHNIQUES
 
@@ -157,11 +158,12 @@ async def preflight(request):
     return web.json_response({"checks": checks, "ready": ready})
 
 
-async def _run(argv_or_cmd, shell: bool, timeout: int = COMMAND_TIMEOUT):
+async def _run(argv_or_cmd, shell: bool, timeout: int = COMMAND_TIMEOUT, env=None):
     if shell:
         proc = await asyncio.create_subprocess_shell(argv_or_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     else:
-        proc = await asyncio.create_subprocess_exec(*argv_or_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        proc = await asyncio.create_subprocess_exec(*argv_or_cmd, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE, env=env)
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         return stdout, stderr, proc.returncode
@@ -201,6 +203,10 @@ async def run_technique(technique_id, target_name="localhost", operation_id=None
     except targets_mod.TargetError as e:
         return 400, {"success": False, "technique_id": technique_id, "command": plan["command"],
                      "outcome": "failed", "reason": str(e)}
+    in_scope, why = await asyncio.to_thread(targets_mod.resolve_in_scope, target["host"])
+    if not in_scope:        # re-checked on every run: a hostname may resolve differently now
+        return 400, {"success": False, "technique_id": technique_id, "command": plan["command"],
+                     "outcome": "failed", "reason": why}
 
     technique = CATALOG[technique_id]
     argv_or_cmd, shell, remote, where = plan_execution(technique, plan["command"], target)
@@ -218,7 +224,7 @@ async def run_technique(technique_id, target_name="localhost", operation_id=None
     running.add(key)
     try:
         executed_at = datetime.now(timezone.utc).isoformat()
-        stdout, stderr, returncode = await _run(argv_or_cmd, shell)
+        stdout, stderr, returncode = await _run(argv_or_cmd, shell, env=targets_mod.ssh_env(target) if remote else None)
     finally:
         running.discard(key)
 
@@ -260,8 +266,8 @@ async def run_technique(technique_id, target_name="localhost", operation_id=None
 
 
 async def execute_attack(request):
-    data = await request.json()
-    status, body = await run_technique(data.get("technique_id"), data.get("target") or "localhost")
+    data = await json_body(request)
+    status, body = await run_technique(str(data.get("technique_id") or ""), str(data.get("target") or "localhost"))
     return web.json_response(body, status=status)
 
 
@@ -273,14 +279,14 @@ async def list_targets_handler(request):
 
 async def add_target_handler(request):
     try:
-        saved = targets_mod.add_target(await request.json())
+        saved = targets_mod.add_target(await json_body(request))
         return web.json_response({"status": "ok", "target": saved})
     except targets_mod.TargetError as e:
         return web.json_response({"status": "error", "message": str(e)}, status=400)
 
 
 async def delete_target_handler(request):
-    name = (await request.json()).get("name", "")
+    name = str((await json_body(request)).get("name", ""))
     ok = targets_mod.remove_target(name)
     return web.json_response({"status": "ok" if ok else "error",
                               "message": "" if ok else f"No target {name!r}."}, status=200 if ok else 404)
@@ -288,7 +294,7 @@ async def delete_target_handler(request):
 
 async def test_target_handler(request):
     """Runs a harmless `id` over SSH to confirm the target is reachable and auth works."""
-    name = (await request.json()).get("name", "")
+    name = str((await json_body(request)).get("name", ""))
     try:
         target = targets_mod.get_target(name)
     except targets_mod.TargetError as e:
@@ -298,7 +304,11 @@ async def test_target_handler(request):
     ok_pass, why = targets_mod.ssh_available_for(target)
     if not ok_pass:
         return web.json_response({"ok": False, "detail": why})
-    stdout, stderr, rc = await _run(targets_mod.ssh_argv(target, "id; uname -a"), shell=False, timeout=20)
+    in_scope, why = await asyncio.to_thread(targets_mod.resolve_in_scope, target["host"])
+    if not in_scope:
+        return web.json_response({"ok": False, "detail": why})
+    stdout, stderr, rc = await _run(targets_mod.ssh_argv(target, "id; uname -a"), shell=False, timeout=20,
+                                    env=targets_mod.ssh_env(target))
     out = (stdout or stderr).decode(errors="replace").strip()
     if rc == 0:
         return web.json_response({"ok": True, "detail": f"Connected. Remote identity: {out[:150]}"})
@@ -350,7 +360,7 @@ async def list_scenarios(request):
 
 
 async def start_operation(request):
-    b = await request.json()
+    b = await json_body(request)
     try:
         op = ops_mod.create(scenario=str(b.get("scenario") or "random"), blind=bool(b.get("blind")),
                             size=b.get("size") or None, delay=b.get("delay") or 4, noise=bool(b.get("noise")),
@@ -375,7 +385,7 @@ async def get_operation(request):
 
 
 async def answer_operation(request):
-    b = await request.json()
+    b = await json_body(request)
     answer = [str(t) for t in (b.get("techniques") or [])][:100]
     try:
         op = ops_mod.submit(str(b.get("id", "")), answer, find_detection)
@@ -387,7 +397,7 @@ async def answer_operation(request):
 
 
 async def reveal_operation(request):
-    b = await request.json()
+    b = await json_body(request)
     try:
         op = ops_mod.reveal(str(b.get("id", "")), find_detection)
     except KeyError as e:
@@ -419,5 +429,7 @@ app.router.add_post("/api/operation/answer", answer_operation)
 app.router.add_post("/api/operation/reveal", reveal_operation)
 
 if __name__ == "__main__":
+    load_or_create_token()
+    print(f"API token: {token_path()} (the HUD asks for it once)")
     ops_mod.mark_interrupted()
     web.run_app(app, host=BIND_HOST, port=8081)

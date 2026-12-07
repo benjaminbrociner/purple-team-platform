@@ -14,7 +14,7 @@ async def test_enrichment_fallback_when_offline():
         async def send(self, msg):
             received_deltas.append(json.loads(msg))
             
-    pipeline = EnrichmentPipeline(ai_client=client, telemetry=None, websocket_clients=[MockWS()])
+    pipeline = EnrichmentPipeline(ai_client=client, websocket_clients=[MockWS()])
     pipeline.ai_timeout = 0.5
     
     test_alert = json.dumps({"alert_id": "test-fallback-01", "rule_name": "Test Alert"})

@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SOC Cases</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="hud.css">
+    <script src="hud.js"></script>
     <style>
         .arrow::after { content: "→"; margin: 0 .3rem; color: #94a3b8; }
         .arrow:last-child::after { content: ""; }
@@ -68,7 +69,7 @@ async function showList(status){
   const tabs = [['','All'],['open','Open'],['in_progress','In progress'],['closed','Closed']].map(([k,l]) =>
     `<a href="cases.html${k ? '?status=' + k : ''}" class="px-3 py-1 rounded-lg text-xs font-bold ${k === (status||'') ? 'bg-blue-600 text-white' : 'bg-white text-slate-600 border border-slate-200 hover:border-blue-400'}">${l}</a>`).join('');
   const rows = d.cases.map(c => `
-    <tr class="border-t border-slate-100 hover:bg-blue-50 cursor-pointer" onclick="location.href='cases.html?id=${encodeURIComponent(c.case_id)}'">
+    <tr class="border-t border-slate-100 hover:bg-blue-50 cursor-pointer" data-case="${esc(c.case_id)}">
       <td class="py-2 px-3 font-mono text-xs font-bold">${esc(c.case_id)}</td>
       <td class="py-2 px-3 text-sm font-semibold text-slate-800">${esc(c.title)}</td>
       <td class="py-2 px-3">${pill(STATUS[c.status] || [c.status,''])}</td>
@@ -87,6 +88,9 @@ async function showList(status){
         <th class="px-3 text-right">Alerts</th><th class="px-3 text-right">IOCs</th><th class="px-3">Checklist</th><th class="px-3">Updated</th></tr></thead><tbody>${rows}</tbody></table>`
       : `<div class="p-10 text-center text-sm text-slate-400">No cases${status ? ' with this status' : ''} yet. Open one from an incident: the <b>Case</b> button on an incident card, or select several incidents and use <b>Open case</b>.</div>`}
     </div>`;
+  $('#main').querySelectorAll('tr[data-case]').forEach(tr => tr.addEventListener('click', () => {
+    location.href = `cases.html?id=${encodeURIComponent(tr.dataset.case)}`;
+  }));
 }
 
 // ---- detail -------------------------------------------------------------------------
@@ -242,7 +246,7 @@ function wire(c){
 // dashboards update live. Resolves when the server confirmed every alert (or after a timeout).
 function triageOverWS(ids, status, notes){
   return new Promise((resolve, reject) => {
-    let ws; try { ws = new WebSocket('ws://127.0.0.1:8765'); } catch { reject(new Error('Live triage channel (:8765) unavailable')); return; }
+    let ws; try { ws = new WebSocket(ptpWsUrl('ws://127.0.0.1:8765')); } catch { reject(new Error('Live triage channel (:8765) unavailable')); return; }
     let left = ids.length;
     const done = () => { clearTimeout(timer); try { ws.close(); } catch {} resolve(); };
     const timer = setTimeout(done, Math.min(30000, 5000 + ids.length * 10));

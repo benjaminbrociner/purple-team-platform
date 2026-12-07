@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Investigate</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="hud.css">
+    <script src="hud.js"></script>
     <style>
         .arrow::after { content: "→"; margin: 0 .3rem; color: #94a3b8; }
         .arrow:last-child::after { content: ""; }
@@ -34,7 +35,7 @@
     </header>
 
     <div class="relative mb-3">
-        <input id="q" type="search" autocomplete="off" placeholder="Search a user, process, file, IP, domain, command line or technique (e.g. analyst, scp, /etc/shadow, 127.0.0.1, T1570)…"
+        <input id="q" type="search" autocomplete="off" placeholder="Search a user, process, file, IP, domain, command line or technique (e.g. root, scp, /etc/shadow, 127.0.0.1, T1570)…"
                class="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
         <div id="suggest" class="hidden absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-80 overflow-y-auto text-sm"></div>
     </div>

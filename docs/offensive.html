@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Offensive Emulation HUD</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="hud.css">
+    <script src="hud.js"></script>
     <style>
         pre { white-space: pre-wrap; word-break: break-word; }
         .col-full { min-width: 236px; width: 236px; }
@@ -52,7 +53,7 @@
                 <div class="flex gap-2"><label class="w-20 pt-1.5 font-semibold text-slate-600">SSH port</label><input id="t-port" value="22" class="w-24 border border-slate-300 rounded px-2 py-1.5"></div>
                 <div class="flex gap-2"><label class="w-20 pt-1.5 font-semibold text-slate-600">Auth</label>
                     <div class="flex-1 space-y-1.5">
-                        <input id="t-key" placeholder="Key path, e.g. /home/analyst/.ssh/lab_key" class="w-full border border-slate-300 rounded px-2 py-1.5">
+                        <input id="t-key" placeholder="Key path inside ~/.ssh, e.g. ~/.ssh/lab_key" class="w-full border border-slate-300 rounded px-2 py-1.5">
                         <div class="text-[10px] text-slate-400 text-center">— or —</div>
                         <input id="t-pass" type="password" placeholder="SSH password (needs sshpass installed)" class="w-full border border-slate-300 rounded px-2 py-1.5">
                     </div>
@@ -215,7 +216,7 @@
 
     // ------------------------------------------------------------- tactic placement (from MITRE data)
     function tacticsOf(t) {
-        const m = byAttackId[t.id] || byAttackId[t.id.split('.')[0]];
+        const m = byAttackId[t.matrix_id || t.id] || byAttackId[t.id] || byAttackId[t.id.split('.')[0]];
         if (m && m.tactics.length) return m.tactics;
         const byName = MATRIX.tactics.find(x => x.name.toLowerCase() === String(t.tactic || '').toLowerCase());
         return byName ? [byName.shortname] : [];
@@ -304,7 +305,7 @@
         return `<div class="rounded-lg border ${t.kept_undetected ? 'border-violet-300 border-dashed' : missing.length ? 'border-amber-300' : 'border-slate-200'} bg-white shadow-sm p-2.5">
             <div class="flex justify-between items-start gap-1.5">
                 <div class="min-w-0">
-                    <a href="https://attack.mitre.org/techniques/${esc(t.id.replace('.', '/'))}/" target="_blank" rel="noopener" class="font-mono text-[11px] font-bold text-red-600 hover:underline">${esc(t.id)}</a>
+                    <a href="https://attack.mitre.org/techniques/${esc((t.matrix_id || t.id).replace('.', '/'))}/" target="_blank" rel="noopener" class="font-mono text-[11px] font-bold text-red-600 hover:underline">${esc(t.id)}</a>
                     <div class="text-[12.5px] font-bold text-slate-900 leading-tight">${esc(t.name)}</div>
                 </div>
                 ${t.kept_undetected ? `<span class="shrink-0 text-[9px] font-black text-violet-700 bg-violet-100 border border-violet-300 rounded px-1 py-0.5" title="${esc(t.keep_reason || '')}">KEPT</span>` : ''}

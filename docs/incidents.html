@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SOC Incidents</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="hud.css">
+    <script src="hud.js"></script>
     <style>
         .arrow::after { content: "→"; margin: 0 .3rem; color: #94a3b8; }
         .arrow:last-child::after { content: ""; }
@@ -108,7 +109,7 @@ function finishTriage(){ if(!reloadTimer) return; clearTimeout(reloadTimer); rel
 const AUTO_NOTE = 'Auto-triage: proven purple-team simulation — the offensive engine executed this technique <=60s before the detection.';
 function setWsBadge(){ const b=$('#ws'); if(b){ b.textContent = wsReady?'live':'offline'; b.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full '+(wsReady?'bg-emerald-100 text-emerald-700':'bg-slate-200 text-slate-500'); } }
 function connectWS(){
-  try { ws = new WebSocket('ws://127.0.0.1:8765'); } catch { setWsBadge(); return; }
+  try { ws = new WebSocket(ptpWsUrl('ws://127.0.0.1:8765')); } catch { setWsBadge(); return; }
   ws.onopen = () => { wsReady = true; setWsBadge(); };
   ws.onclose = () => { wsReady = false; setWsBadge(); setTimeout(connectWS, 2500); };
   ws.onerror = () => { wsReady = false; setWsBadge(); };

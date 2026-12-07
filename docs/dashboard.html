@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Defensive SOC HUD</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="hud.css">
+    <script src="hud.js"></script>
     <style>
         .chip-off { opacity: .35; }
         #drawer { transition: transform .2s ease; }
@@ -166,7 +167,7 @@
 
     // ------------------------------------------------------------------ websocket
     function connect() {
-        ws = new WebSocket('ws://127.0.0.1:8765');
+        ws = new WebSocket(ptpWsUrl('ws://127.0.0.1:8765'));
         ws.onopen = () => {
             alerts.clear(); expanded.clear();
             $('ws-status').className = 'px-3.5 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 border border-emerald-300';

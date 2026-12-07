@@ -34,7 +34,10 @@ def plan(hours: int):
 
 async def _send(batches):
     import websockets
-    async with websockets.connect(WS_URL, max_size=2 ** 24) as ws:
+    from urllib.parse import quote
+    from common.auth import load_or_create_token
+    url = f"{WS_URL}/?token={quote(load_or_create_token())}"
+    async with websockets.connect(url, max_size=2 ** 24) as ws:
         while True:   # the server replays history on connect; wait for it to finish
             if json.loads(await asyncio.wait_for(ws.recv(), 30)).get("type") == "HISTORY_DONE":
                 break

@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ATT&CK Coverage Map</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="hud.css">
+    <script src="hud.js"></script>
     <style>
         .col { min-width: 158px; width: 158px; }
         #drawer { transition: transform .2s ease; }
@@ -102,10 +103,13 @@
 
     // Live coverage from the offensive catalog + validation report
     async function loadCoverage() {
-        const next = {};
+        const next = {}, mid = {};   // mid: catalog id -> id in the current matrix (T1562.001 -> T1685)
         try {
             const techs = (await (await fetch(`${OFF_API}/api/techniques`)).json()).techniques || [];
-            for (const t of techs) next[t.id] = { runnable: true, kept: !!t.kept_undetected, detected: false };
+            for (const t of techs) {
+                mid[t.id] = t.matrix_id || t.id;
+                next[mid[t.id]] = { runnable: true, kept: !!t.kept_undetected, detected: false };
+            }
             $('status').className = 'px-3 py-1.5 rounded-full font-bold bg-emerald-100 text-emerald-700 border border-emerald-300';
             $('status').textContent = 'Live';
         } catch (e) {
@@ -115,9 +119,10 @@
         try {
             const r = (await (await fetch(`${VAL_API}/api/data?_ts=${Date.now()}`, { cache: 'no-store' })).json()).report || {};
             for (const x of [...(r.results || []), ...(r.kept || [])]) {
-                next[x.technique_id] = next[x.technique_id] || { runnable: true, kept: false, detected: false };
-                next[x.technique_id].detected = !!x.detected;
-                if (x.evidence) next[x.technique_id].evidence = x.evidence;
+                const id = mid[x.technique_id] || x.technique_id;
+                next[id] = next[id] || { runnable: true, kept: false, detected: false };
+                next[id].detected = !!x.detected;
+                if (x.evidence) next[id].evidence = x.evidence;
             }
         } catch (e) { /* validation API optional */ }
         const changed = JSON.stringify(next) !== JSON.stringify(cover);
