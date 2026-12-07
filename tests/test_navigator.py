@@ -58,3 +58,17 @@ def test_description_counts_only_tested_techniques():
 def test_no_duplicate_techniques():
     ids = [t["techniqueID"] for t in build_layer(REPORT)["techniques"]]
     assert len(ids) == len(set(ids))
+
+
+def test_renumbered_techniques_use_the_current_attack_id():
+    report = {"results": [{"technique_id": "T1562.001", "detected": True, "executions": 1, "detected_runs": 1}]}
+    assert "T1685" in by_id(build_layer(report))
+
+
+def test_every_catalog_technique_is_in_the_bundled_attack_matrix():
+    """Otherwise it never shows on the coverage map (docs/attack-map.html) or in Navigator."""
+    from pathlib import Path
+    from offensive.command_generator import TECHNIQUES, matrix_id
+    matrix = json.loads((Path(__file__).resolve().parent.parent / "docs/attack_matrix.json").read_text())
+    known = {t["id"] for t in matrix["techniques"]}
+    assert [t["id"] for t in TECHNIQUES if matrix_id(t["id"]) not in known] == []

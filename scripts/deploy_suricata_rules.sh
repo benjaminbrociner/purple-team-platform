@@ -7,7 +7,10 @@
 # Suricata's own engine, and live-reloads the running service (no restart,
 # no dropped packets). Safe to run repeatedly.
 #
-# NOTE: these rules watch the MONITORED interface (enp12s0), so they fire
+# Check the syntax first without root (loads only these rules):
+#     suricata -T -c /etc/suricata/suricata.yaml -S rules/suricata/local.rules -l "$(mktemp -d)"
+#
+# NOTE: these rules watch the MONITORED interface (the NIC in suricata.yaml), so they fire
 # against a target on your LAN (a VM, another host). Traffic to 127.0.0.1
 # never crosses that NIC, so run the network techniques with the HUD target
 # set to a LAN IP — not localhost — to exercise them.

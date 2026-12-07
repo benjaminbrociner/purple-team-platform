@@ -1,38 +1,51 @@
 # Purple team lab — custom Suricata network detections
 # ---------------------------------------------------------------------------
 # These catch the *network-scope* attacks from the offensive catalog as they
-# cross a MONITORED interface. Suricata here watches enp12s0 (the real NIC),
-# so these fire against a target on the LAN (a VM, another host) — NOT against
-# 127.0.0.1, because loopback traffic never touches enp12s0. Run the matching
-# technique with the HUD target set to a LAN IP to exercise them.
+# cross a MONITORED interface (the NIC Suricata listens on). They fire against a
+# target on the LAN (a VM, another host), NOT against 127.0.0.1: loopback traffic
+# never touches the NIC. Run the matching technique with the HUD target set to a
+# LAN IP to exercise them.
+#
+# Sources are `any`, not $EXTERNAL_NET: in this lab the attacker is this host,
+# which is itself inside $HOME_NET (EXTERNAL_NET defaults to !$HOME_NET, so an
+# $EXTERNAL_NET rule would never see a LAN-to-LAN attack).
 #
 # Each rule carries mitre_technique_id metadata matching the catalog technique,
 # so a hit lands on the same ATT&CK coverage map as the Wazuh host rules.
 # SIDs use the local range 1000000+ (Suricata reserves <1000000 for ET/managed).
+# Thresholds are set below what the catalog commands send (comments say how much).
 # ---------------------------------------------------------------------------
 
-# --- T1595.001 / T1046  Active scanning: a TCP port scan from one source ---
-# A single source opening many distinct destination ports in a short window.
-alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"PURPLE ATT&CK T1046 TCP port scan (many ports from one source)"; flow:to_server; flags:S,12; threshold:type both, track by_src, count 20, seconds 10; classtype:attempted-recon; metadata:mitre_technique_id T1046, mitre_tactic_id TA0007; sid:1000001; rev:1;)
+# --- T1046  Network service discovery: a TCP port scan from one source ---
+# 20+ connection attempts from one source in 10s. The catalog scan (nmap -sT -p 1-1024) sends 1024.
+alert tcp any any -> $HOME_NET any (msg:"PURPLE ATT&CK T1046 TCP port scan (burst of SYNs from one source)"; flow:to_server; flags:S,12; threshold:type both, track by_src, count 20, seconds 10; classtype:attempted-recon; metadata:mitre_technique_id T1046, mitre_tactic_id TA0007; sid:1000001; rev:2;)
 
-# --- T1595.001  Host sweep: one source probing many hosts (ping/SYN sweep) ---
-alert tcp $EXTERNAL_NET any -> $HOME_NET any (msg:"PURPLE ATT&CK T1595.001 Host sweep (one source, many destinations)"; flow:to_server; flags:S,12; threshold:type both, track by_src, count 30, seconds 15; classtype:attempted-recon; metadata:mitre_technique_id T1595.001, mitre_tactic_id TA0043; sid:1000002; rev:1;)
+# --- T1595.001  Host sweep: unprivileged `nmap -sn` probes every host on TCP 80 and 443 ---
+# 30+ SYNs to 80/443 from one source in 15s = about 15 hosts swept. Use a CIDR target
+# (e.g. 192.168.56.0/24); a single-host sweep is only 2 probes and is left to the Wazuh rule.
+alert tcp any any -> $HOME_NET [80,443] (msg:"PURPLE ATT&CK T1595.001 Host sweep (SYN burst to 80/443 from one source)"; flow:to_server; flags:S,12; threshold:type both, track by_src, count 30, seconds 15; classtype:attempted-recon; metadata:mitre_technique_id T1595.001, mitre_tactic_id TA0043; sid:1000002; rev:2;)
 
 # --- T1190  Exploit public-facing app: path traversal in an HTTP request ---
-alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"PURPLE ATT&CK T1190 Path traversal in HTTP request (../ sequence)"; flow:to_server,established; http.uri.raw; content:"../"; fast_pattern; classtype:web-application-attack; metadata:mitre_technique_id T1190, mitre_tactic_id TA0001; sid:1000003; rev:1;)
+# Needs an HTTP service on the target (the catalog uses port 8080) and curl --path-as-is,
+# otherwise curl normalises the ../ away before sending.
+alert http any any -> $HOME_NET any (msg:"PURPLE ATT&CK T1190 Path traversal in HTTP request (../ sequence)"; flow:to_server,established; http.uri.raw; content:"../"; fast_pattern; classtype:web-application-attack; metadata:mitre_technique_id T1190, mitre_tactic_id TA0001; sid:1000003; rev:2;)
 
 # --- T1190  Exploit public-facing app: a request reaching for /etc/passwd ---
-alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"PURPLE ATT&CK T1190 Sensitive file access attempt (/etc/passwd) over HTTP"; flow:to_server,established; http.uri; content:"etc/passwd"; nocase; classtype:web-application-attack; metadata:mitre_technique_id T1190, mitre_tactic_id TA0001; sid:1000004; rev:1;)
+alert http any any -> $HOME_NET any (msg:"PURPLE ATT&CK T1190 Sensitive file access attempt (/etc/passwd) over HTTP"; flow:to_server,established; http.uri; content:"etc/passwd"; nocase; classtype:web-application-attack; metadata:mitre_technique_id T1190, mitre_tactic_id TA0001; sid:1000004; rev:2;)
 
 # --- T1110.001  Brute force: repeated SSH connection attempts to one host ---
-alert tcp $EXTERNAL_NET any -> $HOME_NET 22 (msg:"PURPLE ATT&CK T1110.001 SSH brute force (repeated connections to port 22)"; flow:to_server; flags:S,12; threshold:type both, track by_src, count 5, seconds 30; classtype:attempted-user; metadata:mitre_technique_id T1110.001, mitre_tactic_id TA0006; sid:1000005; rev:1;)
+# 5+ connections to port 22 from one source in 30s. The catalog makes 6 login attempts.
+alert tcp any any -> $HOME_NET 22 (msg:"PURPLE ATT&CK T1110.001 SSH brute force (repeated connections to port 22)"; flow:to_server; flags:S,12; threshold:type both, track by_src, count 5, seconds 30; classtype:attempted-user; metadata:mitre_technique_id T1110.001, mitre_tactic_id TA0006; sid:1000005; rev:2;)
 
-# --- T1021.004  Remote services: an inbound SSH session from outside HOME_NET
-alert tcp $EXTERNAL_NET any -> $HOME_NET 22 (msg:"PURPLE ATT&CK T1021.004 Inbound SSH session from external source"; flow:to_server,established; classtype:policy-violation; threshold:type limit, track by_src, count 1, seconds 60; metadata:mitre_technique_id T1021.004, mitre_tactic_id TA0008; sid:1000006; rev:1;)
+# --- T1021.004  Remote services: an SSH session established to a lab host ---
+# At most one alert per source per minute.
+alert tcp any any -> $HOME_NET 22 (msg:"PURPLE ATT&CK T1021.004 SSH session to a lab host"; flow:to_server,established; classtype:policy-violation; threshold:type limit, track by_src, count 1, seconds 60; metadata:mitre_technique_id T1021.004, mitre_tactic_id TA0008; sid:1000006; rev:2;)
 
-# --- T1048  Exfiltration over alternative protocol: oversized DNS query name
-# Long qnames are the classic sign of DNS tunnelling / exfil. 80+ byte labels.
-alert dns $HOME_NET any -> any any (msg:"PURPLE ATT&CK T1048 Possible DNS tunnelling (oversized query name)"; dns.query; content:"."; pcre:"/^.{80,}$/"; classtype:policy-violation; metadata:mitre_technique_id T1048, mitre_tactic_id TA0010; sid:1000007; rev:1;)
+# --- T1048  Exfiltration over alternative protocol: oversized DNS query name ---
+# Long qnames are the classic sign of DNS tunnelling / exfil. The catalog's T1048.003 sends
+# a ~135-character name to the target as resolver.
+alert dns $HOME_NET any -> any any (msg:"PURPLE ATT&CK T1048 Possible DNS tunnelling (oversized query name)"; dns.query; content:"."; pcre:"/^.{80,}$/"; classtype:policy-violation; metadata:mitre_technique_id T1048, mitre_tactic_id TA0010; sid:1000007; rev:2;)
 
-# --- T1590.002  Gather victim network info: a DNS ANY query (zone enumeration)
-alert dns $HOME_NET any -> any any (msg:"PURPLE ATT&CK T1590.002 DNS ANY query (reconnaissance)"; dns.opcode:0; dns.rrtype:ANY; classtype:attempted-recon; metadata:mitre_technique_id T1590.002, mitre_tactic_id TA0043; sid:1000008; rev:1;)
+# --- T1590.002  Gather victim network info: a DNS ANY query (zone enumeration) ---
+# The catalog's T1590.002 asks the target itself (dig @target ... ANY).
+alert dns $HOME_NET any -> any any (msg:"PURPLE ATT&CK T1590.002 DNS ANY query (reconnaissance)"; dns.opcode:0; dns.rrtype:ANY; classtype:attempted-recon; metadata:mitre_technique_id T1590.002, mitre_tactic_id TA0043; sid:1000008; rev:2;)

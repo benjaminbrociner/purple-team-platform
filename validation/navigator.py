@@ -42,8 +42,10 @@ def build_layer(report: dict, generated_at: str = None) -> dict:
     results = list(report.get("results") or []) + list(report.get("kept") or [])
     seen, techniques, parents = set(), [], set()
     counts = {"detected": 0, "accepted": 0, "missed": 0}
+    from offensive.command_generator import matrix_id
     for r in results:
         tid = r.get("technique_id")
+        tid = matrix_id(tid) if tid else tid      # current ATT&CK id (e.g. T1562.001 -> T1685)
         if not tid or tid in seen:
             continue
         seen.add(tid)
