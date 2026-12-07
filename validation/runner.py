@@ -40,17 +40,23 @@ DETECTION_WINDOW = timedelta(minutes=10)
 CLOCK_SKEW = timedelta(seconds=5)
 AI_TIMEOUT = aiohttp.ClientTimeout(total=300)
 
-# Model for drafting rules. Defaults to the triage model: with LM Studio's "only keep last
-# JIT-loaded model" setting, a second model gets unloaded mid-answer whenever the SOC
+# Model for drafting rules: RULE_AI_MODEL, else the triage model. With LM Studio's "only keep
+# last JIT-loaded model" setting, a second model gets unloaded mid-answer whenever the SOC
 # dashboard triages an alert. To use a bigger model, load both in LM Studio (or turn that
-# setting off) and set RULE_AI_MODEL, e.g. RULE_AI_MODEL=huihui-qwen3.8-27b-abliterated.
-RULE_MODEL_PREFERENCE = [AI_MODEL]
+# setting off) and set RULE_AI_MODEL, e.g. RULE_AI_MODEL=qwen2.5-coder-14b-instruct.
+RULE_MODEL = os.getenv("RULE_AI_MODEL") or AI_MODEL
 
 DRAFT_RULE_ID_BASE = 100500          # drafts are renumbered into 100500-100599 for testing
+DRAFT_RULE_IDS = range(100500, 100600)
+DRAFT_LEVELS = range(3, 16)          # a draft must raise a real alert (level 0 = silence)
+# Elements a Wazuh rule draft may use. Anything else (lists, options such as no_log, var
+# definitions...) is rejected before the draft is uploaded to the manager.
+DRAFT_ELEMENTS = {"root", "group", "rule", "if_sid", "if_group", "if_matched_sid", "field", "match", "regex",
+                  "description", "mitre", "id", "same_field", "different_field", "same_source_ip"}
 BENIGN_SAMPLES = [                   # normal activity a draft must NOT alert on
     ["ls", "-la"], ["cat", "README.md"], ["grep", "analyst", "/etc/passwd"], ["git", "status"],
     ["python3", "-m", "pytest"], ["rm", "-f", "/tmp/build.o"], ["curl", "-s", "https://example.com"],
-    ["ssh", "analyst@github.com"], ["code", "."],
+    ["ssh", "git@github.com"], ["code", "."],
 ]
 
 
@@ -186,15 +192,37 @@ def split_rule_output(text: str):
     return sigma, text[m.start():].strip()
 
 
+RULE_ATTRIBUTES = {"id", "level", "frequency", "timeframe", "ignore"}
+
+
 def validate_wazuh_xml(xml_text: str):
+    """LLM output is untrusted: only plain detection rules that raise a real alert get through.
+
+    Rejected: malformed XML, overwrite= (replacing a built-in rule), noalert= or level 0
+    (a "rule" that silences events), and any element outside DRAFT_ELEMENTS.
+    """
     try:
-        ET.fromstring(f"<root>{xml_text}</root>")  # rule files hold several <group>s
+        root = ET.fromstring(f"<root>{xml_text}</root>")  # rule files hold several <group>s
     except ET.ParseError as e:
         return False, f"XML parse error: {e}"
     if re.search(r"\boverwrite\s*=", xml_text):
         return False, "Draft tries to overwrite a built-in rule (not allowed)."
-    if not re.search(r"<rule\b[^>]*\bid=", xml_text):
+    unexpected = sorted({el.tag for el in root.iter()} - DRAFT_ELEMENTS)
+    if unexpected:
+        return False, f"Draft uses elements that aren't allowed in a detection rule: {', '.join(unexpected)}"
+    rules = list(root.iter("rule"))
+    if not rules or any(not (r.get("id") or "").isdigit() for r in rules):
         return False, "No <rule id=...> in the Wazuh draft."
+    if len(rules) > len(DRAFT_RULE_IDS):
+        return False, "Too many rules in one draft."
+    for r in rules:
+        extra = sorted(set(r.attrib) - RULE_ATTRIBUTES)
+        if extra:
+            return False, f"Rule {r.get('id')} uses attributes that aren't allowed: {', '.join(extra)}"
+        level = r.get("level", "")
+        if not level.isdigit() or int(level) not in DRAFT_LEVELS:
+            return False, (f"Rule {r.get('id')} has level {level or 'none'}: a draft must alert "
+                           f"(level {DRAFT_LEVELS.start}-{DRAFT_LEVELS.stop - 1}).")
     return True, "Well-formed XML."
 
 
@@ -243,17 +271,6 @@ Write:
 Keep the conditions specific so normal activity (ls, cat on ordinary files, git, editors,
 package managers) does not alert.
 Output ONLY the YAML, then a line containing only ---, then the XML. No markdown, no explanations."""
-
-
-async def pick_model(session) -> str:
-    if os.getenv("RULE_AI_MODEL"):
-        return os.environ["RULE_AI_MODEL"]
-    try:
-        async with session.get(f"{AI_BASE_URL}/models") as resp:
-            available = {m["id"] for m in (await resp.json(content_type=None)).get("data", [])}
-        return next((m for m in RULE_MODEL_PREFERENCE if m in available), AI_MODEL)
-    except Exception:
-        return AI_MODEL
 
 
 async def draft_remediation_rules(session, model: str, tech: str, info: dict):
@@ -331,11 +348,12 @@ def test_wazuh_draft(api, tech: str, xml: str, sample_argv, variant_argv=None):
                 result.setdefault("covered_by", set()).add(rule.get("id"))
             if rule.get("id") in ids:
                 result["fired_on"].append({"argv": " ".join(argv), "rule": rule.get("id"), "level": rule.get("level"),
+                                           "alerts": int(rule.get("level", 0) or 0) > 0,
                                            "mitre_ok": any(technique_matches(m, tech) for m in mitre)})
         for argv in variant_argv or []:
             rule, token = api.logtest(audit_execve_event(argv))
             api.end_logtest_session(token)
-            if rule.get("id") not in ids:
+            if rule.get("id") not in ids or int(rule.get("level", 0) or 0) == 0:
                 result["missed_variants"].append(" ".join(argv))
         for argv in BENIGN_SAMPLES:
             rule, token = api.logtest(audit_execve_event(argv))
@@ -350,9 +368,12 @@ def test_wazuh_draft(api, tech: str, xml: str, sample_argv, variant_argv=None):
 
     if result["fired_on"]:
         all_mitre = all(f["mitre_ok"] for f in result["fired_on"])
-        clean = all_mitre and not result["false_positives"] and not result["missed_variants"]
+        all_alert = all(f["alerts"] for f in result["fired_on"])
+        clean = all_mitre and all_alert and not result["false_positives"] and not result["missed_variants"]
         result["status"] = "fires" if clean else "fires_with_issues"
         issues = []
+        if not all_alert:
+            issues.append("matches at level 0: it would silence the events instead of alerting")
         if result["missed_variants"]:
             n = len(variant_argv or [])
             issues.append(f"overfitted: misses {len(result['missed_variants'])}/{n} variants ({'; '.join(result['missed_variants'])})")
@@ -546,7 +567,7 @@ async def main(draft: bool = True, only: str = None):
     ai_errors, model = [], None
     if to_draft:
         async with aiohttp.ClientSession(timeout=AI_TIMEOUT) as session:
-            model = await pick_model(session)
+            model = RULE_MODEL
             for tech in to_draft:
                 info = cat.get(tech, {})
                 if not info.get("sample_argv"):

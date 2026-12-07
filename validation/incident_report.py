@@ -97,7 +97,8 @@ def build(key: str, include_execution: bool = True) -> str:
     au = inner.get("data", {}).get("audit", {})
     ev = []
     if alert["source"].startswith("Wazuh") and au:
-        argv = " ".join(au.get("execve", {}).get(k, "") for k in sorted(au.get("execve", {})))
+        from defensive.entities import argv_of
+        argv = " ".join(argv_of(au))       # a0, a1, ... a10 in numeric order
         ev = [("Process", au.get("exe")), ("Command line", argv or "(args not decoded)"),
               ("User", f"uid {au.get('uid')} / euid {au.get('euid')} / auid {au.get('auid')}"),
               ("Working dir", au.get("cwd")), ("PID / PPID", f"{au.get('pid')} / {au.get('ppid')}")]
