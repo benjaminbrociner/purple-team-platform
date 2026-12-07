@@ -13,14 +13,15 @@ signature.
 | | |
 |---|---|
 | ATT&CK coverage | 50 techniques across all 15 tactics |
-| Detection content | 65 hand-written Wazuh rules, 8 custom Suricata rules, 19 evidence-scoped suppressions |
+| Detection content | 65 hand-written Wazuh rules (58 detections + 7 tuning), 8 custom Suricata rules, 19 evidence-scoped suppressions |
 | Validation | 49/49 techniques detected on this host, mean time to detect **1.1 s** |
-| Tests | 271 offline tests + 176 rule test cases replayed in live Wazuh |
+| Tests | 325 offline tests + 176 rule test cases replayed in live Wazuh |
 
 **Stack:** Python, Wazuh (SIEM), Suricata (IDS), Zeek, auditd, SQLite, WebSockets, local LLM via LM Studio, systemd, Docker.
 
 > ⚠️ This platform runs real attack techniques. Run it only on machines you own or are authorised to test.
-> All services listen on `127.0.0.1` only.
+> All services listen on `127.0.0.1` only, require a per-install API token, and attack targets are
+> limited to lab address space (see [Security model](#security-model)).
 
 ## Dashboards
 
@@ -28,10 +29,16 @@ signature.
 |---|---|
 | SOC dashboard (live alerts + AI triage) | http://127.0.0.1:8080/dashboard.html |
 | Incidents (correlated attack sessions) | http://127.0.0.1:8080/incidents.html |
+| Investigate (pivot on an entity) | http://127.0.0.1:8080/investigate.html |
+| Cases (investigation records) | http://127.0.0.1:8080/cases.html |
 | Offensive HUD (kill-chain board, 50 techniques, all 15 tactics) | http://127.0.0.1:8080/offensive.html |
+| Operations (multi-step scenarios, blind exercises) | http://127.0.0.1:8080/operations.html |
 | Validation HUD (detection gaps + rules) | http://127.0.0.1:8080/validation.html |
 | ATT&CK coverage map (whole matrix) | http://127.0.0.1:8080/attack-map.html |
 | Wazuh dashboard (SIEM) | https://127.0.0.1 (self-signed cert) |
+
+The first time a page loads it asks for the API token (`cat ~/.config/purple-team-platform/api_token`);
+it is kept in that browser's localStorage.
 
 ## Services
 
@@ -50,11 +57,13 @@ Restart after code changes:
 sudo systemctl restart purple-defensive purple-offensive purple-validation
 ```
 
-Logs: `logs/defensive.log`, `logs/dashboard.log`, and
+Logs go to journald:
 
 ```bash
-journalctl -u purple-offensive -u purple-validation -f
+journalctl -u purple-defensive -u purple-offensive -u purple-validation -f
 ```
+
+The gap analysis also writes its own run log to `data/validation/runner_debug.log`.
 
 First-time host setup and the daily health check (Suricata, Zeek, Wazuh + agent, systemd
 units, LM Studio) are in [`COMMANDS_TO_START`](COMMANDS_TO_START).
@@ -91,7 +100,7 @@ Everything is versioned in this repository.
 | `scripts/build_attack_matrix.py` | rebuild `docs/attack_matrix.json` from a fresh MITRE STIX download |
 | `rules/wazuh/local_rules.xml` | hand-written Wazuh rules (MITRE-tagged) + Wazuh-side tuning |
 | `rules/wazuh/adopted_rules.xml` | AI drafts deployed from the Validation HUD (tested before deploy) |
-| `rules/suricata/local.rules` | custom Suricata rules (scan, traversal, brute force, DNS tunnelling...); deploy with `sudo bash scripts/deploy_suricata_rules.sh` (validates + live reload) |
+| `rules/suricata/local.rules` | custom Suricata rules (scan, sweep, traversal, brute force, DNS tunnelling, DNS ANY); deploy with `sudo bash scripts/deploy_suricata_rules.sh` (validates + live reload). They fire when the HUD target is a LAN host (loopback isn't monitored); the T1190 rules need an HTTP service on the target's port 8080 and the sweep rule a CIDR target |
 | `rules/suppressions.yml` | platform suppressions (evidence kept, hidden + no AI triage) |
 | `scripts/wazuh_rules.py` | `test` replays every technique payload, attack variants and normal commands through Wazuh's own engine (API logtest); `deploy` does XML check -> upload -> test -> restart manager and rolls back if anything fails; `rootcheck` runs a real rootcheck scan |
 
@@ -133,6 +142,25 @@ Command-line helpers:
    add test cases in `validation/wazuh_deploy.py`, then run `.venv/bin/python scripts/wazuh_rules.py deploy`.
 6. **Re-run the technique:** the Offensive HUD shows the new rule catching it.
 
+### Investigate, cases and operations
+
+- **Investigate** (`investigate.html`): pivot on any entity found in the alerts (user, process,
+  command line, file, IP, domain, host, technique). One page shows its timeline, the incidents it
+  appears in, the ATT&CK techniques around it and the entities that co-occur with it, each one a
+  further pivot. Search is substring-based over the last 7 days (`defensive/entities.py`).
+- **Cases** (`cases.html`): escalate one or more incidents into a case (the "Case" button on the
+  Incidents page). A case collects the alerts, auto-extracted observables you can flag as IOCs, a
+  checklist generated from the ATT&CK tactics involved, a timeline of notes and decisions, and a
+  verdict. Closing a case can triage all of its alerts at once; "Report" renders a Markdown case
+  report (`defensive/cases.py`).
+- **Operations** (`operations.html`): chain catalog techniques into a scenario (recon sweep,
+  credential theft and exfiltration, persistence foothold, impair-then-impact, living-off-the-land
+  C2, privilege-escalation hunt) and run it in the open, or **blind**: the platform picks the
+  scenario, optionally mixes in harmless admin "noise" commands, and hides what ran (validation
+  results and simulation attribution are withheld) until you submit the techniques you identified.
+  The score shows precision, recall and F1, and for every step whether the sensors caught it and
+  whether you found it (`offensive/operations.py`).
+
 ### Your decision on every gap
 
 When an attack gets through because no rule matches it, the Validation HUD shows the proposed
@@ -164,6 +192,35 @@ Add a target with the **+** button (name, IP, SSH user/port, and a key path or p
 For host techniques to be *detected* on a VM, the VM needs auditd + a Wazuh agent enrolled to
 your manager, with the same rules (`rules/wazuh/local_rules.xml`) loaded. Password auth needs
 `sshpass` on this host (`sudo apt install sshpass`); key auth needs no extra packages.
+
+Scope limits (`offensive/targets.py`): targets must be in lab address space (RFC 1918, loopback,
+link-local, CGNAT 100.64/10, IPv6 ULA); ranges are limited to /24; SSH targets must be a single
+host; hostnames must resolve into that space (re-checked on every run); key paths must be inside
+the service account's `~/.ssh`.
+
+## Security model
+
+The platform executes attack commands, so its own attack surface matters:
+
+- **Localhost only.** All services bind to 127.0.0.1 (`common/web.py`); the Wazuh ports too, once
+  bound as in `COMMANDS_TO_START` step A4.
+- **API token.** Every request to the offensive (8081) and validation (8082) APIs needs
+  `Authorization: Bearer <token>`, and the triage WebSocket (8765) needs `?token=<token>`.
+  The token is generated on first start into `~/.config/purple-team-platform/api_token` (0600,
+  outside the repository; override with `PTP_API_TOKEN_FILE`), so other local accounts can reach
+  the ports but can't run attacks or read alerts. The HUD asks for it once (`docs/hud.js`).
+- **Browser attacks.** CORS only allows the HUD origin, POSTs must be JSON (so a cross-site form
+  can't trigger an attack), the Host header must be a localhost name (DNS rebinding), and the
+  WebSocket checks the Origin.
+- **No third-party scripts.** The pages use a static stylesheet built from their own classes
+  (`scripts/build_hud_css.py` -> `docs/hud.css`) instead of a CDN runtime. Alert content is
+  attacker-influenced and is always HTML-escaped; the pages use no inline event handlers.
+- **Commands.** Only fixed catalog commands run. The only user value substituted into a shell
+  command is the target host, which is validated as an IP, CIDR or hostname. SSH passwords
+  are passed to `sshpass` through the environment, never on the command line.
+- **LLM-drafted rules.** Drafts are parsed and restricted to plain detection rules (level 3-15,
+  no `overwrite`, no `noalert`, no options/lists), replayed in Wazuh, and deployed only on your
+  click, after the full rule test suite passes; any failure rolls back.
 
 ## Noise tuning
 
@@ -227,7 +284,8 @@ logger -p auth.alert -t sudo "    $USER : 3 incorrect password attempts ; TTY=pt
 |---|---|
 | Is auditd feeding Wazuh? | `sudo ausearch -k audit-wazuh-c -ts recent \| tail` |
 | Is the LLM up? | `curl -s http://127.0.0.1:1234/v1/models` |
-| Offline tests (271) | `.venv/bin/python -m pytest -q` |
+| Offline tests (325) | `.venv/bin/python -m pytest -q` |
+| Suricata rule syntax (no root) | `suricata -T -c /etc/suricata/suricata.yaml -S rules/suricata/local.rules -l "$(mktemp -d)"` |
 | Rule tests in live Wazuh (176 cases) | `.venv/bin/python scripts/wazuh_rules.py test` |
 
 ## Configuration
@@ -237,7 +295,10 @@ logger -p auth.alert -t sudo "    $USER : 3 incorrect password attempts ; TTY=pt
   last JIT loaded model" setting unloads a second model whenever an alert is triaged.
 - Wazuh container name: env var `WAZUH_CONTAINER` (default `single-node-wazuh.manager-1`).
 - Wazuh is deployed from [wazuh/wazuh-docker](https://github.com/wazuh/wazuh-docker) (single-node) into `wazuh-docker/`,
-  which is not part of this repository; its credentials stay local. All Wazuh ports are bound to 127.0.0.1.
+  which is not part of this repository; its credentials stay local. Upstream publishes its ports on
+  all interfaces: `COMMANDS_TO_START` step A4 binds them to 127.0.0.1 before first boot.
+- API token location: env `PTP_API_TOKEN_FILE` (default `~/.config/purple-team-platform/api_token`).
+- HUD styles: after adding utility classes to a page, run `.venv/bin/python scripts/build_hud_css.py`.
 - Host telemetry (auditd, HUD localhost bind, optional localhost-only sshd for T1110):
   `sudo bash scripts/setup_host_telemetry.sh [--with-sshd]`
 

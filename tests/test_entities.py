@@ -11,6 +11,12 @@ from defensive.entities import entity_view, extract, search
 NOW = datetime.now(timezone.utc) - timedelta(hours=1)
 
 
+@pytest.fixture(autouse=True)
+def fixed_accounts(monkeypatch):
+    """uid -> name without depending on this machine's /etc/passwd."""
+    monkeypatch.setattr(entities, "_user_cache", {"0": "root", "1000": "analyst"})
+
+
 def wazuh_env(argv, uid="1000", auid="1000", command=None, exe=None, techs=("T1570",), agent="lab-host", **data):
     return {"source": "Wazuh", "mitre_techniques": list(techs),
             "payload": {"agent": {"name": agent},

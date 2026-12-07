@@ -46,11 +46,12 @@ suppressions:
     source: Suricata
     signature_ids: [2056212]                   # ET INFO IPP Get-Printer-Attributes
     match:
-      payload.dest_ip: '^192\.168\.1\.148$'
+      payload.dest_ip: '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)'
       payload.dest_port: '^631$'
     reason: >
-      CUPS asking the LAN printer at 192.168.1.50 for its attributes (normal printer
-      discovery). Only this printer is excluded. 85 alerts before tuning.
+      CUPS asking a printer on the local network for its attributes (normal printer
+      discovery, IPP on port 631). Only private-address destinations are excluded; the same
+      request to a public address still alerts. 85 alerts before tuning.
     added: 2026-11-14
 
   - id: discord-usage
@@ -150,7 +151,7 @@ suppressions:
   # getent passwd (all accounts), find /etc -name *.conf.
   # ---------------------------------------------------------------------------
 
-  - id: claude-desktop-process-monitor
+  - id: desktop-app-process-monitor
     source: Wazuh
     rule_ids: [92604]                          # processes queried with ps
     match:
@@ -160,9 +161,9 @@ suppressions:
       payload.data.audit.execve.a4: '^ppid=$'
       payload.data.audit.execve.a6: '^rss=$'
     reason: >
-      Claude Desktop polling its own process tree for memory use:
-      `/bin/ps -axwwo pid= -o ppid= -o rss= -o comm=`. Evidence: audit ppid is
-      /usr/lib/claude-desktop/claude-desktop (live, pid 19806). ~107 alerts.
+      An Electron desktop app polling its own process tree for memory use:
+      `/bin/ps -axwwo pid= -o ppid= -o rss= -o comm=`. Evidence: the audit ppid is the
+      app's own binary under /usr/lib. ~107 alerts.
     added: 2026-11-15
 
   - id: vscode-process-explorer
@@ -189,7 +190,7 @@ suppressions:
     reason: >
       Looking up your OWN account (uid 1000) — desktop and snap app launchers resolving
       the user's home/shell. Evidence: no tty, bursts at each session start, cwd
-      /home/analyst or /var/snap/firmware-updater. Enumeration (`getent passwd` with no
+      the user's home or /var/snap/firmware-updater. Enumeration (`getent passwd` with no
       key, other uids, `getent group`) still alerts. ~78 alerts.
     added: 2026-11-15
 
@@ -201,7 +202,7 @@ suppressions:
       payload.data.audit.execve.a1: '^-(s|m|rs)$'
       payload.data.audit.execve.a2: '^$'
     reason: >
-      Claude Code's VS Code extension (`sh -c "uname -s; uname -r; uname -m; ..."`) and
+      A VS Code extension (`sh -c "uname -s; uname -r; uname -m; ..."`) and
       VS Code terminal shell integration (bash --init-file /usr/share/code/...) detecting
       OS/arch. Evidence: audit parent chain. Deliberately NOT covered: `uname -r` and
       `uname -a`, which are offensive-catalog commands (T1082). ~93 alerts.
@@ -216,7 +217,7 @@ suppressions:
       payload.data.audit.execve.a2: '^$'
     reason: >
       `id -u` from /etc/profile line 12 (`if [ "$(id -u)" -eq 0 ]`), which every login
-      shell runs — VS Code's environment resolver (bash -lic) and Claude Code shells.
+      shell runs — VS Code's environment resolver (bash -lic) and editor-spawned shells.
       `id`, `id -un`, `whoami` (catalog T1033) still alert. ~30 alerts.
     added: 2026-11-15
 
@@ -247,7 +248,7 @@ suppressions:
       under sudo apt). ~6 alerts.
     added: 2026-11-15
 
-  - id: claude-code-scratchpad
+  - id: editor-tool-scratchpad
     source: Wazuh
     rule_ids: [92601, 100600]                  # python / shell script run from /tmp
     match_any:
@@ -255,8 +256,9 @@ suppressions:
       payload.data.audit.execve.a1: '^/tmp/claude-1000/'
       payload.data.audit.execve.a2: '^/tmp/claude-1000/'
     reason: >
-      Claude Code sessions running scripts/venvs and ldd inside their own scratchpad under
-      /tmp/claude-1000. That directory is mode 700 owned by analyst, so only analyst or root can
-      place files there — this can't be used to hide another user's payload. Scripts
+      An editor tool running scripts/venvs and ldd inside its own per-user scratchpad
+      under /tmp/claude-1000 (mode 700, owned by uid 1000), so another account can't use it
+      to hide a payload. ACCEPTED RISK: code already running as uid 1000 could drop a script
+      there and run it unseen; remove this entry if that account is in scope. Scripts
       anywhere else in /tmp, /var/tmp or /dev/shm still alert (catalog T1059.006). ~47 alerts.
     added: 2026-11-15

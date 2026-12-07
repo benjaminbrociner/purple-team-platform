@@ -95,7 +95,7 @@ MUST_ALERT = [
 ]
 
 KNOWN_NOISE = [
-    ("92604", "/bin/ps -axwwo pid= -o ppid= -o rss= -o comm=", "claude-desktop-process-monitor"),
+    ("92604", "/bin/ps -axwwo pid= -o ppid= -o rss= -o comm=", "desktop-app-process-monitor"),
     ("92604", "/usr/bin/ps -ax -o pid=,ppid=,pcpu=,pmem=,command=", "vscode-process-explorer"),
     ("100284", "/usr/bin/getent passwd 1000", "own-account-lookup"),
     ("100200", "uname -s", "editor-platform-probe"), ("100200", "uname -m", "editor-platform-probe"),
@@ -105,9 +105,25 @@ KNOWN_NOISE = [
     ("100282", "find /etc/debuginfod -name *.urls -print0", "debuginfod-profile-script"),
     ("100282", "find /etc/dracut.conf.d -maxdepth 1 -type f -iname crypt-public-key*.gpg",
      "dracut-initramfs-gpg-lookup"),
-    ("92601", "python3 /tmp/claude-1000/-home-analyst-WebTester/x/scratchpad/t.py", "claude-code-scratchpad"),
-    ("100600", "/bin/bash /usr/bin/ldd /tmp/claude-1000/-home-analyst/x/sc", "claude-code-scratchpad"),
+    ("92601", "python3 /tmp/claude-1000/-home-user-project/x/scratchpad/t.py", "editor-tool-scratchpad"),
+    ("100600", "/bin/bash /usr/bin/ldd /tmp/claude-1000/-home-user/x/sc", "editor-tool-scratchpad"),
 ]
+
+SURICATA_NOISE_AND_ATTACKS = [
+    # (signature, dest_ip, dest_port, expected entry id or None)
+    (2056212, "192.168.1.50", "631", "lan-printer-discovery"),
+    (2056212, "10.0.0.20", "631", "lan-printer-discovery"),
+    (2056212, "203.0.113.9", "631", None),          # IPP to a public address still alerts
+    (2056212, "192.168.1.50", "8631", None),
+]
+
+
+@pytest.mark.parametrize("sid,dest_ip,dest_port,entry_id", SURICATA_NOISE_AND_ATTACKS)
+def test_printer_discovery_only_on_the_local_network(sid, dest_ip, dest_port, entry_id):
+    alert = {"source": "Suricata", "payload": {"alert": {"signature_id": sid}, "dest_ip": dest_ip,
+                                               "dest_port": int(dest_port)}}
+    entry = SUPPRESSOR.match(alert)
+    assert (entry and entry["id"]) == entry_id
 
 
 @pytest.mark.parametrize("rule_id,cmd", MUST_ALERT)

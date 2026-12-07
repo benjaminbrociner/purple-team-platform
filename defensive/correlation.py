@@ -46,7 +46,7 @@ _PRIVATE_PREFIXES = ("127.", "10.", "192.168.", "169.254.", "::1")
 # median 1.6s, ~70% within 30s, then a flat tail of coincidences, so 60s keeps causation
 # and drops coincidence.
 ATTR_WINDOW_S = 60
-LOCAL_AGENT = socket.gethostname()   # the Wazuh agent name of this host (e.g. "lab-host")
+LOCAL_AGENT = socket.gethostname()   # the Wazuh agent on this host is named after its hostname
 
 
 def _catalog():

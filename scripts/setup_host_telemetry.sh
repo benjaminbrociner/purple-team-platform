@@ -6,7 +6,7 @@
 #
 # Safe to run more than once.
 set -euo pipefail
-trap 'echo -e "\n!! FAILED at line $LINENO: $BASH_COMMAND\n   Please send this output so it can be fixed." >&2' ERR
+trap 'echo -e "\n!! FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 if [[ $EUID -ne 0 ]]; then echo "Run with sudo." >&2; exit 1; fi
 WITH_SSHD=0; [[ "${1:-}" == "--with-sshd" ]] && WITH_SSHD=1
@@ -54,7 +54,7 @@ fi
 echo "   Active audit rules:"
 auditctl -l | sed 's/^/     /'
 if ! auditctl -l | grep -q audit-wazuh-c; then
-  echo "!! The execve rules are still not active. Please send this output." >&2
+  echo "!! The execve rules are still not active. Check 'auditctl -s' and /var/log/audit/audit.log." >&2
   exit 1
 fi
 

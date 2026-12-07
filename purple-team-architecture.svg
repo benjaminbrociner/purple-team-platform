@@ -103,8 +103,8 @@
   <!-- Host -->
   <rect x="30" y="105" width="1540" height="960" rx="16" fill="#eef4fb" stroke="#c7d6ea" stroke-width="1.5"/>
   <circle cx="52" cy="128" r="4" fill="#4f46e5"/>
-  <text x="64" y="133" font-size="13" font-weight="700" letter-spacing=".5" fill="#334155">LINUX HOST · lab-host · Ubuntu 26.04</text>
-  <text x="1548" y="133" text-anchor="end" font-size="12" font-weight="600" fill="#475569">every service listens on 127.0.0.1 only (this host also runs Tailscale)</text>
+  <text x="64" y="133" font-size="13" font-weight="700" letter-spacing=".5" fill="#334155">LINUX HOST · Ubuntu 26.04</text>
+  <text x="1548" y="133" text-anchor="end" font-size="12" font-weight="600" fill="#475569">every service listens on 127.0.0.1 only · API token required</text>
 
   <!-- ============================== ROW 1 ============================== -->
 
@@ -125,11 +125,11 @@
   <g color="#f59e0b"><use href="#i-bolt" x="88" y="328" width="40" height="40"/></g>
   <text x="140" y="326" font-size="13.5" font-weight="700" fill="#0f172a">Offensive API · :8081</text>
   <text x="140" y="343" font-size="11" fill="#64748b">offensive/api.py</text>
-  <text x="140" y="360" font-size="10" fill="#94a3b8">10 ATT&amp;CK techniques (catalog)</text>
+  <text x="140" y="360" font-size="10" fill="#94a3b8">50 ATT&amp;CK techniques · 15 tactics (catalog)</text>
   <text x="140" y="375" font-size="10" fill="#94a3b8">/preflight · /detection (reads platform.db)</text>
 
   <line x1="215" y1="398" x2="215" y2="426" stroke="#e11d48" stroke-width="2.5" marker-end="url(#ar-red)"/>
-  <text x="225" y="416" font-size="10" fill="#9f1239">runs as user analyst (not root)</text>
+  <text x="225" y="416" font-size="10" fill="#9f1239">runs as a regular user (not root)</text>
 
   <rect x="75" y="428" width="280" height="112" rx="12" fill="#fff" stroke="#e2e8f0" filter="url(#sh)"/>
   <use href="#i-tux" x="86" y="452" width="40" height="46"/>
@@ -196,7 +196,7 @@
     <rect x="852" y="384" width="312" height="38" rx="7" fill="#f1f5f9"/>
     <text x="862" y="400" font-weight="700">4 · AI triage (4 workers)</text><text x="862" y="415" fill="#475569">true positive / benign + summary + confidence</text>
     <rect x="852" y="428" width="312" height="38" rx="7" fill="#f1f5f9"/>
-    <text x="862" y="444" font-weight="700">5 · Push to the dashboard</text><text x="862" y="459" fill="#475569">WebSocket (Origin-checked) + stats every 15s</text>
+    <text x="862" y="444" font-weight="700">5 · Push to the dashboard</text><text x="862" y="459" fill="#475569">WebSocket (Origin + token checked) + stats every 15s</text>
     <rect x="852" y="472" width="312" height="38" rx="7" fill="#f1f5f9"/>
     <text x="862" y="488" font-weight="700">6 · Receive analyst triage</text><text x="862" y="503" fill="#475569">status + notes for one alert or a whole group</text>
   </g>
@@ -235,9 +235,9 @@
   <rect x="1250" y="458" width="270" height="82" rx="12" fill="#fff" stroke="#e2e8f0" filter="url(#sh)"/>
   <text x="1264" y="480" font-size="12.5" font-weight="700" fill="#0f172a">Hardening</text>
   <g font-size="10.5" fill="#475569">
-    <text x="1264" y="498">• APIs: localhost bind, CORS allow-list, JSON-only</text>
-    <text x="1264" y="514">• WebSocket rejects foreign Origins (403)</text>
-    <text x="1264" y="530">• no inline JS handlers (alert data is untrusted)</text>
+    <text x="1264" y="498">• API token (0600 file) on APIs + WebSocket</text>
+    <text x="1264" y="514">• localhost bind, CORS allow-list, JSON-only</text>
+    <text x="1264" y="530">• no CDN scripts, no inline JS, escaped alerts</text>
   </g>
 
   <!-- network sensors -> defensive server -->
@@ -410,6 +410,6 @@
     <line x1="1030" y1="1096" x2="1062" y2="1096" stroke="#64748b" stroke-width="2.5" marker-end="url(#ar-gray)"/><text x="1070" y="1100">storage</text>
   </g>
   <text x="40" y="1130" font-size="11" fill="#64748b">Pages are served by purple-hud (:8080). Services run as systemd units: purple-defensive, purple-offensive, purple-validation, purple-hud. Detection content lives in rules/ (Wazuh rules, suppressions, drafts).</text>
-  <text x="40" y="1150" font-size="11" fill="#64748b">Tuned out in Wazuh: rootcheck findings in container image layers, uutils "trojaned binary" false positives, dpkg half-configured. Suppressed on the platform: Tailscale STUN + connectivity probes, LAN printer discovery, Discord.</text>
-  <text x="1560" y="1175" text-anchor="end" font-size="10.5" fill="#94a3b8">purple-team-architecture.svg · updated 2026-11-14 to match the code</text>
+  <text x="40" y="1150" font-size="11" fill="#64748b">Tuned out in Wazuh: rootcheck findings in container image layers, uutils "trojaned binary" false positives, dpkg half-configured. Suppressed on the platform (19 entries): VPN NAT traversal, LAN printer discovery, chat/voice apps, package updates, desktop and editor tooling.</text>
+  <text x="1560" y="1175" text-anchor="end" font-size="10.5" fill="#94a3b8">purple-team-architecture.svg · updated 2026-12-07 to match the code</text>
 </svg>

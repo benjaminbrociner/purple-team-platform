@@ -6,7 +6,7 @@ which entities an alert involves, and answers "show me everything about X":
 its timeline, the incidents it appears in, the ATT&CK techniques around it and the
 entities that co-occur with it (the next pivots).
 
-    .venv/bin/python -m defensive.entities user analyst
+    .venv/bin/python -m defensive.entities user "$USER"
     .venv/bin/python -m defensive.entities ip 203.0.113.9
 """
 
@@ -32,7 +32,7 @@ _user_cache = {}
 
 
 def username(uid) -> str:
-    """'analyst' for 1000, 'root' for 0; 'uid N' if the account doesn't exist here."""
+    """The local account name for a uid ('root' for 0); 'uid N' if the account doesn't exist here."""
     uid = str(uid)
     if uid not in _user_cache:
         try:

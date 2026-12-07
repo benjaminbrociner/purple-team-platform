@@ -12,7 +12,9 @@ T0 = datetime.now(timezone.utc) - timedelta(hours=2)
 
 
 @pytest.fixture
-def db(tmp_path):
+def db(tmp_path, monkeypatch):
+    from defensive import entities
+    monkeypatch.setattr(entities, "_user_cache", {"0": "root", "1000": "analyst"})
     path = str(tmp_path / "platform.db")
     buf = AlertBuffer(db_path=path)
 
