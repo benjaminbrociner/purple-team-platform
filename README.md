@@ -284,7 +284,7 @@ logger -p auth.alert -t sudo "    $USER : 3 incorrect password attempts ; TTY=pt
 |---|---|
 | Is auditd feeding Wazuh? | `sudo ausearch -k audit-wazuh-c -ts recent \| tail` |
 | Is the LLM up? | `curl -s http://127.0.0.1:1234/v1/models` |
-| Offline tests (325) | `.venv/bin/python -m pytest -q` |
+| Offline tests (325) | `.venv/bin/python -m pytest -q` (needs `pip install -e ".[dev]"`) |
 | Suricata rule syntax (no root) | `suricata -T -c /etc/suricata/suricata.yaml -S rules/suricata/local.rules -l "$(mktemp -d)"` |
 | Rule tests in live Wazuh (176 cases) | `.venv/bin/python scripts/wazuh_rules.py test` |
 

@@ -171,7 +171,7 @@ only for manual test injection.
     cd ~/purple-team-platform
     python3 -m venv .venv
     source .venv/bin/activate
-    pip install -e .          # installs aiohttp, websockets, pyyaml (see pyproject.toml)
+    pip install -e ".[dev]"   # aiohttp, websockets, pyyaml + pytest for the offline tests
 
 -------------------------------------------------------------------------------
  A6. Local LLM for AI triage (LM Studio)
