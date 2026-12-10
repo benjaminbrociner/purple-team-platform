@@ -1,5 +1,7 @@
 # Purple Team Platform
 
+![license: MIT](https://img.shields.io/badge/license-MIT-green) ![python: 3.10+](https://img.shields.io/badge/python-3.10+-blue) ![MITRE ATT&CK: 50 techniques](https://img.shields.io/badge/MITRE%20ATT%26CK-50%20techniques-red)
+
 A single-host purple team lab: simulate an ATT&CK technique on this PC, watch the
 sensors (Wazuh, Suricata, Zeek) catch it or not, get AI triage of every alert, and
 measure detection gaps. Alerts are correlated into incidents (attack sessions) that you
