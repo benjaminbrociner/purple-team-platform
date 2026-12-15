@@ -58,7 +58,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/python -
 | Offensive HUD (kill-chain board, 50 techniques, all 15 tactics) | http://127.0.0.1:8080/offensive.html |
 | Operations (multi-step scenarios, blind exercises) | http://127.0.0.1:8080/operations.html |
 | Validation HUD (detection gaps + rules) | http://127.0.0.1:8080/validation.html |
-| ATT&CK coverage map (whole matrix) | http://127.0.0.1:8080/attack-map.html |
+| ATT&CK coverage map (whole matrix; downloads your tested coverage as an ATT&CK Navigator layer) | http://127.0.0.1:8080/attack-map.html |
 | Wazuh dashboard (SIEM) | https://127.0.0.1 (self-signed cert) |
 
 The first time a page loads it asks for the API token (`cat ~/.config/purple-team-platform/api_token`);
@@ -165,6 +165,9 @@ Command-line helpers:
    For drafts that don't pass: copy the good parts into `rules/wazuh/local_rules.xml` by hand,
    add test cases in `validation/wazuh_deploy.py`, then run `.venv/bin/python scripts/wazuh_rules.py deploy`.
 6. **Re-run the technique:** the Offensive HUD shows the new rule catching it.
+
+"Clear Data" on the Validation HUD empties the execution log, the gap report and the drafted
+rules for a fresh run. The alert database and the run history (the coverage trend) are kept.
 
 ### Investigate, cases and operations
 
@@ -315,6 +318,12 @@ logger -p auth.alert -t sudo "    $USER : 3 incorrect password attempts ; TTY=pt
 ## Configuration
 
 - AI model / URL: `common/config.py` (env vars `AI_MODEL`, `AI_BASE_URL`).
+- Wazuh manager API (rule tests and deploys): env `WAZUH_API_URL` (default `https://127.0.0.1:55000`),
+  `WAZUH_API_USER` (default `wazuh-wui`) and `WAZUH_API_PASSWORD`. Without the password variable it is
+  read from `wazuh-docker/single-node/WAZUH_CREDENTIALS.txt`. `WAZUH_MIN_REQUEST_INTERVAL` (default
+  `0.28` s) keeps the rule test suite under Wazuh's 300 requests/minute API limit.
+- Rule-drafting temperature: env `RULE_TEMPERATURE` (default `0.1`; "Regenerate" uses `0.7` to get a
+  different proposal).
 - Rule-drafting model: env `RULE_AI_MODEL` (default: the triage model). LM Studio's "only keep
   last JIT loaded model" setting unloads a second model whenever an alert is triaged.
 - Wazuh container name: env var `WAZUH_CONTAINER` (default `single-node-wazuh.manager-1`).
