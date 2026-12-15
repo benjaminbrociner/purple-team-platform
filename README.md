@@ -17,13 +17,35 @@ signature.
 | ATT&CK coverage | 50 techniques across all 15 tactics |
 | Detection content | 65 hand-written Wazuh rules (58 detections + 7 tuning), 8 custom Suricata rules, 19 evidence-scoped suppressions |
 | Validation | 49/49 techniques detected on this host, mean time to detect **1.1 s** |
-| Tests | 325 offline tests + 176 rule test cases replayed in live Wazuh |
+| Tests | 325 offline tests on the reference host + 176 rule test cases replayed in live Wazuh |
 
 **Stack:** Python, Wazuh (SIEM), Suricata (IDS), Zeek, auditd, SQLite, WebSockets, local LLM via LM Studio, systemd, Docker.
 
 > ⚠️ This platform runs real attack techniques. Run it only on machines you own or are authorised to test.
 > All services listen on `127.0.0.1` only, require a per-install API token, and attack targets are
 > limited to lab address space (see [Security model](#security-model)).
+
+## Getting started
+
+**What you need:** one Linux PC you own (built and tested on Ubuntu 26.04) with `sudo` access,
+Docker for the Wazuh stack and Python 3.10+. LM Studio is optional: without it everything
+works except the AI triage and rule drafting.
+
+```bash
+git clone https://github.com/benjaminbrociner/purple-team-platform.git ~/purple-team-platform
+cd ~/purple-team-platform
+```
+
+The setup guide assumes the repository is at `~/purple-team-platform`. Then follow
+[`COMMANDS_TO_START`](COMMANDS_TO_START): Part A is the one-time install (sensors, Wazuh,
+Python environment, systemd services), Part B the daily start-up and
+health check, Part C a first attack-detect-triage run.
+
+To only run the offline tests, no sensors or Wazuh are needed:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/python -m pytest -q
+```
 
 ## Dashboards
 
@@ -286,7 +308,7 @@ logger -p auth.alert -t sudo "    $USER : 3 incorrect password attempts ; TTY=pt
 |---|---|
 | Is auditd feeding Wazuh? | `sudo ausearch -k audit-wazuh-c -ts recent \| tail` |
 | Is the LLM up? | `curl -s http://127.0.0.1:1234/v1/models` |
-| Offline tests (325) | `.venv/bin/python -m pytest -q` (needs `pip install -e ".[dev]"`) |
+| Offline tests (325 on the reference host; one file adds a case per installed tool, so the count differs between machines) | `.venv/bin/python -m pytest -q` (needs `pip install -e ".[dev]"`) |
 | Suricata rule syntax (no root) | `suricata -T -c /etc/suricata/suricata.yaml -S rules/suricata/local.rules -l "$(mktemp -d)"` |
 | Rule tests in live Wazuh (176 cases) | `.venv/bin/python scripts/wazuh_rules.py test` |
 

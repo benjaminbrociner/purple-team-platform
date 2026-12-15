@@ -45,6 +45,15 @@ Run these once. If the platform is already installed, skip to PART B.
         auditd graphviz python3-venv python3-pip
 
 -------------------------------------------------------------------------------
+ A1b. Get the platform
+-------------------------------------------------------------------------------
+Every later step assumes the repository is at ~/purple-team-platform and that
+commands are run from that folder.
+
+    git clone https://github.com/benjaminbrociner/purple-team-platform.git ~/purple-team-platform
+    cd ~/purple-team-platform
+
+-------------------------------------------------------------------------------
  A2. Host telemetry (auditd process-execution logging)
 -------------------------------------------------------------------------------
 Don't hand-write audit rules — the setup script installs the full, tuned ruleset
